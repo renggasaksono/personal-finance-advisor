@@ -125,6 +125,40 @@ def goal_progress(conn: sqlite3.Connection, month: str) -> dict[str, dict]:
     return out
 
 
+def account_balances(conn: sqlite3.Connection, month: str = "9999-12") -> dict[int, int]:
+    """Ledger balance per account as of month-end, for the accounts that count
+    toward net worth (a card with a debts row is represented by that row).
+
+    starting_balance + income - expense. Transfers between two ledger accounts
+    net to zero, but a card-bill payment to a card represented by its debts row
+    has no other side here: the money really leaves the paying account (and the
+    debt balance is maintained by hand).
+    """
+    # A card that also has a debts row (matched by name) is represented by that
+    # row: otherwise its charges would count once as a negative account balance
+    # AND again as the debt. A 'credit' account with no debts row stays in: its
+    # ledger (charges minus refunds) is the amount owed.
+    debt_names = {r[0].strip().lower() for r in conn.execute("SELECT name FROM debts")}
+    accounts = conn.execute("SELECT id, name, type, starting_balance FROM accounts").fetchall()
+    excluded = {aid for aid, name, _, _ in accounts if name.strip().lower() in debt_names}
+    credit_ids = {aid for aid, _, typ, _ in accounts if typ == "credit"}
+    balances = {aid: sb for aid, _, _, sb in accounts if aid not in excluded}
+    for aid, typ, amount, merchant in conn.execute(
+        "SELECT account_id, type, amount, merchant FROM transactions "
+        "WHERE account_id IS NOT NULL AND substr(date,1,7) <= ?", (month,)
+    ):
+        if aid not in balances:
+            continue
+        if typ == "expense":
+            balances[aid] -= amount
+        elif typ == "income":
+            balances[aid] += amount
+        elif (typ == "transfer" and excluded and aid not in credit_ids
+              and is_card_payment(merchant or "")):
+            balances[aid] -= amount
+    return balances
+
+
 def net_worth(conn: sqlite3.Connection, month: str) -> int:
     """Net worth as of month-end (see docs/PLANNING.md formula).
 
@@ -133,38 +167,7 @@ def net_worth(conn: sqlite3.Connection, month: str) -> int:
     + current asset estimates
     - outstanding debt balances
     """
-    # A card that also has a debts row (matched by name) is represented by that
-    # row — otherwise its charges would count once as a negative account balance
-    # AND again as the debt. A 'credit' account with no debts row stays in: its
-    # ledger (charges minus refunds) is the amount owed.
-    debt_names = {r[0].strip().lower() for r in conn.execute("SELECT name FROM debts")}
-    excluded = {aid for aid, name in conn.execute("SELECT id, name FROM accounts")
-                if name.strip().lower() in debt_names}
-
-    # Account balances: starting + income - expense. Transfers between two
-    # ledger accounts net to zero, but a card-bill payment to a card that is
-    # represented by its debts row has no other side here: the money really
-    # leaves the paying account (and the debt balance is maintained by hand).
-    start = sum(sb for aid, sb in
-                conn.execute("SELECT id, starting_balance FROM accounts")
-                if aid not in excluded)
-    credit_ids = {aid for (aid,) in
-                  conn.execute("SELECT id FROM accounts WHERE type='credit'")}
-    delta = 0
-    for aid, typ, amount, merchant in conn.execute(
-        "SELECT account_id, type, amount, merchant FROM transactions "
-        "WHERE account_id IS NOT NULL AND substr(date,1,7) <= ?", (month,)
-    ):
-        if aid in excluded:
-            continue
-        if typ == "expense":
-            delta -= amount
-        elif typ == "income":
-            delta += amount
-        elif (typ == "transfer" and excluded and aid not in credit_ids
-              and is_card_payment(merchant or "")):
-            delta -= amount
-    accounts_total = start + delta
+    accounts_total = sum(account_balances(conn, month).values())
 
     # Latest valuation per investment, as of month end.
     latest: dict[int, tuple[str, int]] = {}

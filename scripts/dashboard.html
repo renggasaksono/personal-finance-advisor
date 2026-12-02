@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Family Finances</title>
+<style>
+:root {
+  color-scheme: light;
+  --bg: #f5f5f3; --surface-1: #fcfcfb; --surface-2: #f0efec;
+  --text-primary: #0b0b0b; --text-secondary: #52514e; --text-muted: #77766f;
+  --border: #e3e2de; --grid: #ebeae6; --axis: #c9c8c2;
+  --series-1: #2a78d6; --series-2: #eb6834;
+  --good: #0ca30c; --good-text: #006300; --critical: #d03b3b; --warning: #fab219;
+  --focus: #2a78d6;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #111110; --surface-1: #1a1a19; --surface-2: #242422;
+    --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #8f8e86;
+    --border: #2e2e2c; --grid: #2a2a28; --axis: #4a4a46;
+    --series-1: #3987e5; --series-2: #d95926;
+    --good-text: #3fc23f; --focus: #3987e5;
+  }
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #111110; --surface-1: #1a1a19; --surface-2: #242422;
+  --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #8f8e86;
+  --border: #2e2e2c; --grid: #2a2a28; --axis: #4a4a46;
+  --series-1: #3987e5; --series-2: #d95926;
+  --good-text: #3fc23f; --focus: #3987e5;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text-primary);
+  font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+header { display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  padding: 14px 24px; border-bottom: 1px solid var(--border); background: var(--surface-1);
+  position: sticky; top: 0; z-index: 5; }
+header h1 { font-size: 16px; margin: 0; font-weight: 600; }
+nav { display: flex; gap: 4px; }
+nav button { border: 0; background: none; color: var(--text-secondary); padding: 6px 12px;
+  border-radius: 6px; font: inherit; cursor: pointer; }
+nav button[aria-selected="true"] { background: var(--surface-2); color: var(--text-primary); font-weight: 600; }
+.spacer { flex: 1; }
+.badge-local { font-size: 12px; color: var(--text-muted); }
+main { max-width: 1180px; margin: 0 auto; padding: 20px 24px 48px; }
+section[hidden] { display: none; }
+.controls { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; margin-bottom: 16px; }
+label.ctl { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--text-secondary); }
+select, input[type="search"] { font: inherit; padding: 6px 8px; border-radius: 6px;
+  border: 1px solid var(--border); background: var(--surface-1); color: var(--text-primary); min-width: 140px; }
+button:focus-visible, select:focus-visible, input:focus-visible, .hit:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+.tile, .card { background: var(--surface-1); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+.tile .k { font-size: 12px; color: var(--text-secondary); }
+.tile .v { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; margin-top: 2px; white-space: nowrap; }
+.tile .s { font-size: 12px; color: var(--text-muted); margin-top: 2px; }
+.grid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; margin-bottom: 12px; }
+.card h2 { font-size: 14px; margin: 0 0 2px; font-weight: 600; }
+.card .sub { font-size: 12px; color: var(--text-muted); margin: 0 0 10px; }
+.chart { position: relative; width: 100%; }
+.chart svg { display: block; width: 100%; overflow: visible; }
+.chart text { fill: var(--text-muted); font-size: 11px; }
+.legend { display: flex; gap: 14px; font-size: 12px; color: var(--text-secondary); margin-bottom: 6px; }
+.legend i { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; }
+.tip { position: absolute; pointer-events: none; background: var(--surface-1); color: var(--text-primary);
+  border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px; font-size: 12px;
+  box-shadow: 0 4px 16px rgba(0,0,0,.12); white-space: nowrap; z-index: 3; display: none; }
+.tip b { font-weight: 600; } .tip .row { display: flex; gap: 10px; justify-content: space-between; }
+.tip .sw { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 5px; }
+details.tbl { margin-top: 8px; font-size: 12px; color: var(--text-secondary); }
+details.tbl summary { cursor: pointer; }
+table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+th { font-size: 12px; color: var(--text-secondary); font-weight: 600; position: sticky; top: 0; background: var(--surface-1); }
+td.num, th.num { text-align: right; white-space: nowrap; }
+td.desc { max-width: 420px; word-break: break-word; }
+td.muted { color: var(--text-muted); }
+.tag { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px;
+  background: var(--surface-2); color: var(--text-secondary); white-space: nowrap; }
+.tag.income { color: var(--good-text); }
+.tag.uncat { color: var(--critical); }
+.amt-income { color: var(--good-text); }
+.amt-transfer { color: var(--text-muted); }
+.table-wrap { max-height: 70vh; overflow: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-1); }
+.totals { display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: var(--text-secondary); margin: 0 0 10px; }
+.totals b { color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.bar-row { display: grid; grid-template-columns: minmax(90px, 34%) 1fr auto; gap: 10px; align-items: center;
+  padding: 4px 0; cursor: pointer; border-radius: 6px; }
+.bar-row:hover { background: var(--surface-2); }
+.bar-row .lbl { font-size: 12px; color: var(--text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar-row .track { height: 14px; }
+.bar-row .fill { height: 100%; border-radius: 0 4px 4px 0; background: var(--series-1); min-width: 2px; }
+.bar-row .val { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-primary); text-align: right; min-width: 90px; }
+.progress { height: 8px; background: var(--surface-2); border-radius: 4px; overflow: hidden; }
+.progress > div { height: 100%; background: var(--series-1); border-radius: 4px; }
+.status { font-size: 12px; white-space: nowrap; }
+.status.over { color: var(--critical); } .status.ok { color: var(--good-text); }
+.note { font-size: 12px; color: var(--text-muted); margin-top: 8px; }
+.empty { color: var(--text-muted); font-size: 13px; padding: 12px 0; }
+.error { background: var(--surface-1); border: 1px solid var(--critical); border-radius: 10px; padding: 14px; color: var(--critical); }
+@media (max-width: 860px) {
+  .tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid2 { grid-template-columns: minmax(0, 1fr); }
+  main { padding: 16px; } header { padding: 12px 16px; }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>Family Finances</h1>
+  <nav role="tablist">
+    <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
+    <button role="tab" data-tab="transactions" aria-selected="false">Transactions</button>
+    <button role="tab" data-tab="accounts" aria-selected="false">Accounts &amp; goals</button>
+  </nav>
+  <div class="spacer"></div>
+  <span class="badge-local">Local only · read-only</span>
+  <button id="theme" class="tag" style="border:0;cursor:pointer" title="Switch light / dark">Theme</button>
+</header>
+<main>
+  <div id="err" class="error" hidden></div>
+
+  <section id="tab-overview">
+    <div class="controls">
+      <label class="ctl">Month <select id="ov-month"></select></label>
+    </div>
+    <div class="tiles" id="tiles"></div>
+    <div class="grid2">
+      <div class="card">
+        <h2>Income vs spending</h2>
+        <p class="sub">Per month. Transfers between your own accounts are excluded.</p>
+        <div class="legend" id="lg-flow"></div>
+        <div class="chart" id="ch-flow"></div>
+        <details class="tbl"><summary>Show as table</summary><div id="tb-flow"></div></details>
+      </div>
+      <div class="card">
+        <h2>Net worth at month end</h2>
+        <p class="sub">Account balances + investments + assets − debts.</p>
+        <div class="chart" id="ch-nw"></div>
+        <details class="tbl"><summary>Show as table</summary><div id="tb-nw"></div></details>
+      </div>
+    </div>
+    <div class="grid2">
+      <div class="card">
+        <h2 id="cat-title">Spending by category</h2>
+        <p class="sub">Click a category to see its transactions.</p>
+        <div id="ch-cat"></div>
+      </div>
+      <div class="card">
+        <h2>Budgets</h2>
+        <p class="sub" id="bud-sub">Limits set with setup.py budget.</p>
+        <div id="budgets"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-transactions" hidden>
+    <div class="controls">
+      <label class="ctl">Month <select id="f-month"><option value="">All</option></select></label>
+      <label class="ctl">Account <select id="f-account"><option value="">All</option></select></label>
+      <label class="ctl">Type <select id="f-type"><option value="">All</option>
+        <option value="expense">Spending</option><option value="income">Income</option><option value="transfer">Transfer</option></select></label>
+      <label class="ctl">Category <select id="f-category"><option value="">All</option><option value="(uncategorized)">(uncategorized)</option></select></label>
+      <label class="ctl">Search <input type="search" id="f-q" placeholder="Description…"></label>
+    </div>
+    <div class="totals" id="tx-totals"></div>
+    <div class="table-wrap"><table id="tx"><thead><tr>
+      <th>Date</th><th>Description</th><th>Category</th><th>Account</th><th>Type</th><th class="num">Amount (IDR)</th>
+    </tr></thead><tbody></tbody></table></div>
+    <p class="note" id="tx-note"></p>
+  </section>
+
+  <section id="tab-accounts" hidden>
+    <div class="tiles" id="acct-tiles"></div>
+    <div class="card" style="margin-bottom:12px">
+      <h2>Accounts</h2>
+      <p class="sub">Balance = starting balance + income − spending (card payments leave the paying account).</p>
+      <div id="accounts"></div>
+    </div>
+    <div class="grid2">
+      <div class="card"><h2>Debts</h2><p class="sub">Balances are entered by hand with setup.py debt set.</p><div id="debts"></div></div>
+      <div class="card"><h2>Goals</h2><p class="sub">Saved so far against each target.</p><div id="goals"></div></div>
+    </div>
+  </section>
+</main>
+
+<script>
+"use strict";
+const idr = new Intl.NumberFormat("id-ID");
+const fmt = n => n == null ? "–" : (n < 0 ? "−" : "") + idr.format(Math.abs(Math.round(n)));
+function short(n) {
+  const a = Math.abs(n), s = n < 0 ? "−" : "";
+  if (a >= 1e9) return s + trim(a / 1e9) + " M";
+  if (a >= 1e6) return s + trim(a / 1e6) + " jt";
+  if (a >= 1e3) return s + trim(a / 1e3) + " rb";
+  return s + a;
+}
+const trim = x => (x >= 100 ? x.toFixed(0) : x >= 10 ? x.toFixed(1) : x.toFixed(1)).replace(/\.0$/, "").replace(".", ",");
+const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
+const monthLabel = m => MONTHS[+m.slice(5, 7) - 1] + " " + m.slice(0, 4);
+const monthShort = m => MONTHS[+m.slice(5, 7) - 1] + " ’" + m.slice(2, 4);
+const $ = s => document.querySelector(s);
+function nextMonth(m) { let y = +m.slice(0, 4), mo = +m.slice(5, 7) + 1; if (mo > 12) { mo = 1; y++; } return y + "-" + String(mo).padStart(2, "0"); }
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const css = v => getComputedStyle(document.documentElement).getPropertyValue(v).trim();
+const NS = "http://www.w3.org/2000/svg";
+function el(tag, attrs, parent) {
+  const e = document.createElementNS(NS, tag);
+  for (const k in attrs) e.setAttribute(k, attrs[k]);
+  if (parent) parent.appendChild(e);
+  return e;
+}
+async function api(path) {
+  const r = await fetch(path);
+  if (!r.ok) throw new Error(`${path}: ${r.status}`);
+  return r.json();
+}
+function showError(e) { const b = $("#err"); b.hidden = false; b.textContent = "Could not load data: " + e.message; }
+
+// ---- theme ------------------------------------------------------------------
+(function () {
+  let saved = null;
+  try { saved = localStorage.getItem("pfa-theme"); } catch (e) {}
+  if (saved) document.documentElement.dataset.theme = saved;
+  $("#theme").addEventListener("click", () => {
+    const dark = document.documentElement.dataset.theme
+      ? document.documentElement.dataset.theme === "dark"
+      : matchMedia("(prefers-color-scheme: dark)").matches;
+    document.documentElement.dataset.theme = dark ? "light" : "dark";
+    try { localStorage.setItem("pfa-theme", document.documentElement.dataset.theme); } catch (e) {}
+    renderOverview();
+  });
+})();
+
+// ---- scales -----------------------------------------------------------------
+function nice(min, max, count = 4) {
+  if (min === max) { max = min + 1; }
+  const span = max - min, raw = span / count, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map(m => m * mag).find(s => s >= raw);
+  const lo = Math.floor(min / step) * step, hi = Math.ceil(max / step) * step;
+  const ticks = []; for (let v = lo; v <= hi + step / 2; v += step) ticks.push(v);
+  return { lo, hi, ticks };
+}
+function roundedBar(x, y0, w, h, r) {           // h > 0 up from baseline y0; 4px data end
+  r = Math.min(r, w / 2, Math.abs(h));
+  const top = y0 - h;
+  return `M${x},${y0}V${top + r}Q${x},${top} ${x + r},${top}H${x + w - r}Q${x + w},${top} ${x + w},${top + r}V${y0}Z`;
+}
+function tooltip(host) {
+  let t = host.querySelector(".tip");
+  if (!t) { t = document.createElement("div"); t.className = "tip"; host.appendChild(t); }
+  return {
+    show(html, x, y) {
+      t.innerHTML = html; t.style.display = "block";
+      const w = t.offsetWidth, hw = host.clientWidth;
+      t.style.left = Math.max(0, Math.min(hw - w, x - w / 2)) + "px";
+      t.style.top = Math.max(0, y - t.offsetHeight - 10) + "px";
+    },
+    hide() { t.style.display = "none"; }
+  };
+}
+
+// ---- charts -----------------------------------------------------------------
+function groupedBars(host, labels, series) {
+  host.innerHTML = "";
+  const W = host.clientWidth || 500, H = 240, m = { t: 10, r: 8, b: 26, l: 52 };
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img",
+    "aria-label": series.map(s => s.name).join(" and ") + " by month" }, host);
+  const max = Math.max(1, ...series.flatMap(s => s.values));
+  const sc = nice(0, max);
+  const y = v => m.t + (H - m.t - m.b) * (1 - (v - sc.lo) / (sc.hi - sc.lo));
+  sc.ticks.forEach(v => {
+    el("line", { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), stroke: css(v === 0 ? "--axis" : "--grid") }, svg);
+    el("text", { x: m.l - 8, y: y(v) + 4, "text-anchor": "end" }, svg).textContent = short(v);
+  });
+  const band = (W - m.l - m.r) / labels.length, gap = 2;
+  const bw = Math.min(28, (band * 0.7 - gap * (series.length - 1)) / series.length);
+  const tip = tooltip(host);
+  labels.forEach((lab, i) => {
+    const gx = m.l + band * i + (band - (bw * series.length + gap * (series.length - 1))) / 2;
+    series.forEach((s, j) => {
+      const v = s.values[i];
+      if (v > 0) el("path", { d: roundedBar(gx + j * (bw + gap), y(0), bw, y(0) - y(v), 4), fill: s.color }, svg);
+    });
+    el("text", { x: m.l + band * i + band / 2, y: H - 8, "text-anchor": "middle" }, svg).textContent = monthShort(lab);
+    const hit = el("rect", { x: m.l + band * i, y: m.t, width: band, height: H - m.t - m.b,
+      fill: "transparent", class: "hit", tabindex: 0 }, svg);
+    const html = `<b>${monthLabel(lab)}</b>` + series.map(s =>
+      `<div class="row"><span><span class="sw" style="background:${s.color}"></span>${s.name}${s.note ? s.note(i) : ""}</span><span>${fmt(s.values[i])}</span></div>`).join("");
+    const show = () => tip.show(html, m.l + band * i + band / 2, y(Math.max(...series.map(s => s.values[i]))));
+    hit.addEventListener("mouseenter", show); hit.addEventListener("focus", show);
+    hit.addEventListener("mouseleave", tip.hide); hit.addEventListener("blur", tip.hide);
+  });
+}
+
+function lineChart(host, labels, values, color, name) {
+  host.innerHTML = "";
+  const W = host.clientWidth || 500, H = 240, m = { t: 14, r: 16, b: 26, l: 60 };
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img", "aria-label": name + " by month" }, host);
+  const sc = nice(Math.min(0, ...values), Math.max(0, ...values));
+  const y = v => m.t + (H - m.t - m.b) * (1 - (v - sc.lo) / (sc.hi - sc.lo));
+  const x = i => labels.length === 1 ? (m.l + W - m.r) / 2 : m.l + (W - m.l - m.r) * i / (labels.length - 1);
+  sc.ticks.forEach(v => {
+    el("line", { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), stroke: css(v === 0 ? "--axis" : "--grid") }, svg);
+    el("text", { x: m.l - 8, y: y(v) + 4, "text-anchor": "end" }, svg).textContent = short(v);
+  });
+  labels.forEach((lab, i) => el("text", { x: x(i), y: H - 8, "text-anchor": "middle" }, svg).textContent = monthShort(lab));
+  // A gap in the months (no data in between) breaks the line instead of drawing a slope across it.
+  el("path", { d: values.map((v, i) => (i && nextMonth(labels[i - 1]) === labels[i] ? "L" : "M") + x(i) + "," + y(v)).join(""), fill: "none",
+    stroke: color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
+  values.forEach((v, i) => el("circle", { cx: x(i), cy: y(v), r: 4, fill: color, stroke: css("--surface-1"), "stroke-width": 2 }, svg));
+  const cross = el("line", { y1: m.t, y2: H - m.b, stroke: css("--axis"), "stroke-dasharray": "3 3", visibility: "hidden" }, svg);
+  const tip = tooltip(host);
+  const overlay = el("rect", { x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b, fill: "transparent" }, svg);
+  overlay.addEventListener("mousemove", ev => {
+    const r = svg.getBoundingClientRect(), px = (ev.clientX - r.left) * W / r.width;
+    let i = 0, best = Infinity;
+    labels.forEach((_, k) => { const d = Math.abs(x(k) - px); if (d < best) { best = d; i = k; } });
+    cross.setAttribute("x1", x(i)); cross.setAttribute("x2", x(i)); cross.setAttribute("visibility", "visible");
+    tip.show(`<b>${monthLabel(labels[i])}</b><div class="row"><span>${name}</span><span>${fmt(values[i])}</span></div>`,
+      x(i) * r.width / W, y(values[i]) * r.width / W);
+  });
+  overlay.addEventListener("mouseleave", () => { cross.setAttribute("visibility", "hidden"); tip.hide(); });
+}
+
+function table(headers, rows) {
+  return `<table><thead><tr>${headers.map((h, i) => `<th class="${i ? "num" : ""}">${esc(h)}</th>`).join("")}</tr></thead><tbody>` +
+    rows.map(r => `<tr>${r.map((c, i) => `<td class="${i ? "num" : ""}">${esc(c)}</td>`).join("")}</tr>`).join("") + "</tbody></table>";
+}
+
+// ---- overview -----------------------------------------------------------------
+let OV = null, META = null;
+function renderOverview() {
+  if (!OV) return;
+  const months = OV.months;
+  if (!months.length) { $("#tiles").innerHTML = `<p class="empty">No transactions yet. Import a statement first.</p>`; return; }
+  const sel = $("#ov-month").value || months[months.length - 1].month;
+  const snap = months.find(s => s.month === sel);
+  const rate = snap.savings_rate == null ? "–" : (snap.savings_rate * 100).toFixed(1).replace(".", ",") + "%";
+  $("#tiles").innerHTML = [
+    ["Income", fmt(snap.total_income), snap.income_basis === "actual" ? "From imported statements" : "Baseline from profile (no income rows)"],
+    ["Spending", fmt(snap.total_expense), "Excludes transfers"],
+    ["Saved", fmt(snap.total_savings), "Savings rate " + rate],
+    ["Net worth", fmt(snap.net_worth), "At end of " + monthLabel(snap.month)],
+  ].map(([k, v, s]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${esc(s)}</div></div>`).join("");
+
+  const labels = months.map(s => s.month);
+  const inc = { name: "Income", color: css("--series-1"), values: months.map(s => s.total_income),
+    note: i => months[i].income_basis === "baseline" ? " (baseline, no income rows)" : "" };
+  const exp = { name: "Spending", color: css("--series-2"), values: months.map(s => s.total_expense) };
+  $("#lg-flow").innerHTML = [inc, exp].map(s => `<span><i style="background:${s.color}"></i>${s.name}</span>`).join("");
+  groupedBars($("#ch-flow"), labels, [inc, exp]);
+  $("#tb-flow").innerHTML = table(["Month", "Income", "Spending", "Saved"],
+    months.map(s => [monthLabel(s.month), fmt(s.total_income) + (s.income_basis === "baseline" ? " (baseline)" : ""), fmt(s.total_expense), fmt(s.total_savings)]));
+  lineChart($("#ch-nw"), labels, months.map(s => s.net_worth), css("--series-1"), "Net worth");
+  $("#tb-nw").innerHTML = table(["Month", "Net worth"], months.map(s => [monthLabel(s.month), fmt(s.net_worth)]));
+
+  $("#cat-title").textContent = "Spending by category, " + monthLabel(sel);
+  const cats = Object.entries(snap.category_totals);
+  const top = Math.max(1, ...cats.map(c => c[1]));
+  $("#ch-cat").innerHTML = cats.length ? cats.map(([name, v]) =>
+    `<div class="bar-row" tabindex="0" data-cat="${esc(name)}" title="${esc(name)}: ${fmt(v)}">
+       <span class="lbl">${esc(name)}</span>
+       <span class="track"><span class="fill" style="display:block;width:${(v / top * 100).toFixed(1)}%"></span></span>
+       <span class="val">${fmt(v)}</span></div>`).join("") : `<p class="empty">No spending this month.</p>`;
+  document.querySelectorAll("#ch-cat .bar-row").forEach(r => {
+    const go = () => openTransactions({ month: sel, category: r.dataset.cat, type: "expense" });
+    r.addEventListener("click", go);
+    r.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
+  });
+
+  const bud = Object.entries(snap.budget_status);
+  $("#budgets").innerHTML = bud.length ? bud.map(([name, b]) => {
+    const pct = b.limit ? Math.min(100, b.actual / b.limit * 100) : 0;
+    return `<div style="margin:8px 0"><div style="display:flex;justify-content:space-between;gap:8px;font-size:13px">
+      <span>${esc(name)}</span><span class="status ${b.over ? "over" : "ok"}">${b.over ? "▲ Over" : "✓ Within"} · ${fmt(b.actual)} / ${fmt(b.limit)}</span></div>
+      <div class="progress"><div style="width:${pct}%;background:${b.over ? "var(--critical)" : "var(--series-1)"}"></div></div></div>`;
+  }).join("") : `<p class="empty">No budgets for ${monthLabel(sel)}. Add one with <code>setup.py budget set</code>.</p>`;
+}
+
+// ---- transactions -----------------------------------------------------------------
+function openTransactions(filters) {
+  for (const [k, v] of Object.entries({ month: "", account: "", type: "", category: "", q: "", ...filters })) {
+    const e = $("#f-" + k); if (e) e.value = v;
+  }
+  selectTab("transactions");
+  loadTransactions();
+}
+let txTimer = null;
+async function loadTransactions() {
+  const p = new URLSearchParams();
+  ["month", "account", "type", "category", "q"].forEach(k => { const v = $("#f-" + k).value.trim(); if (v) p.set(k, v); });
+  try {
+    const d = await api("/api/transactions?" + p);
+    $("#tx-totals").innerHTML = `<span>${d.count} transaction(s)</span>` +
+      `<span>Income <b>${fmt(d.totals.income)}</b></span><span>Spending <b>${fmt(d.totals.expense)}</b></span>` +
+      `<span>Transfers <b>${fmt(d.totals.transfer)}</b></span>`;
+    const typeName = { expense: "Spending", income: "Income", transfer: "Transfer" };
+    $("#tx tbody").innerHTML = d.rows.map(r => `<tr>
+      <td class="muted" style="white-space:nowrap">${esc(r.date)}</td>
+      <td class="desc">${esc((r.merchant || "").replace(/\n/g, " / "))}${r.notes ? `<div class="note">${esc(r.notes)}</div>` : ""}</td>
+      <td>${r.category ? esc(r.category) : (r.type === "expense" ? `<span class="tag uncat">uncategorized</span>` : `<span class="muted">–</span>`)}</td>
+      <td class="muted">${esc(r.account)}</td>
+      <td><span class="tag ${r.type}">${typeName[r.type] || esc(r.type)}</span></td>
+      <td class="num ${r.type === "income" ? "amt-income" : r.type === "transfer" ? "amt-transfer" : ""}">${fmt(r.amount)}</td></tr>`).join("")
+      || `<tr><td colspan="6" class="empty">No transactions match.</td></tr>`;
+    $("#tx-note").textContent = d.truncated ? `Showing the newest ${d.rows.length} of ${d.count}. Narrow the filters to see the rest.` : "";
+  } catch (e) { showError(e); }
+}
+["month", "account", "type", "category"].forEach(k => $("#f-" + k).addEventListener("change", loadTransactions));
+$("#f-q").addEventListener("input", () => { clearTimeout(txTimer); txTimer = setTimeout(loadTransactions, 250); });
+
+// ---- accounts & goals -----------------------------------------------------------------
+function renderAccounts() {
+  const m = META;
+  const cash = m.accounts.filter(a => a.balance != null).reduce((s, a) => s + a.balance, 0);
+  const debt = m.debts.reduce((s, d) => s + d.current_balance, 0);
+  $("#acct-tiles").innerHTML = [
+    ["Accounts", fmt(cash), "Ledger balances"], ["Investments", fmt(m.investments_total), "Latest valuations"],
+    ["Assets", fmt(m.assets_total), "Estimated values"], ["Debts", fmt(debt), m.debts.length + " debt(s)"],
+  ].map(([k, v, s]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${esc(s)}</div></div>`).join("");
+  $("#accounts").innerHTML = `<table><thead><tr><th>Account</th><th>Type</th><th>Transactions</th><th>From – to</th><th class="num">Starting</th><th class="num">Balance now</th></tr></thead><tbody>` +
+    m.accounts.map(a => `<tr><td>${esc(a.name)}</td><td><span class="tag">${esc(a.type)}</span></td><td>${a.n}</td>
+      <td class="muted">${a.first ? esc(a.first) + " – " + esc(a.last) : "–"}</td><td class="num">${fmt(a.starting_balance)}</td>
+      <td class="num">${a.balance == null ? `<span class="muted" title="Counted through its debts row">see Debts</span>` : fmt(a.balance)}</td></tr>`).join("") + "</tbody></table>";
+  $("#debts").innerHTML = m.debts.length ? `<table><thead><tr><th>Debt</th><th class="num">Owed</th><th class="num">Per month</th><th class="num">Rate</th></tr></thead><tbody>` +
+    m.debts.map(d => `<tr><td>${esc(d.name)}${d.start_date ? `<div class="note">as of ${esc(d.start_date)}</div>` : ""}</td><td class="num">${fmt(d.current_balance)}</td>
+      <td class="num">${fmt(d.monthly_payment)}</td><td class="num">${d.interest_rate == null ? "–" : esc(d.interest_rate) + "%"}</td></tr>`).join("") + "</tbody></table>"
+    : `<p class="empty">No debts recorded.</p>`;
+  $("#goals").innerHTML = m.goals.length ? m.goals.map(g => {
+    const pct = g.target_amount ? Math.min(100, g.saved / g.target_amount * 100) : 0;
+    return `<div style="margin:10px 0"><div style="display:flex;justify-content:space-between;gap:8px;font-size:13px">
+      <span>${esc(g.name)} <span class="tag">${esc(g.priority)}</span></span><span class="muted">${fmt(g.saved)} / ${fmt(g.target_amount)}${g.target_date ? " · by " + esc(g.target_date) : ""}</span></div>
+      <div class="progress"><div style="width:${pct}%"></div></div></div>`;
+  }).join("") : `<p class="empty">No goals yet. Add one with <code>setup.py goal add</code>.</p>`;
+}
+
+// ---- tabs & boot ---------------------------------------------------------------------
+function selectTab(name) {
+  document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === name));
+  document.querySelectorAll("main > section").forEach(s => s.hidden = s.id !== "tab-" + name);
+  if (name === "overview") renderOverview();
+}
+document.querySelectorAll("nav button").forEach(b => b.addEventListener("click", () => {
+  selectTab(b.dataset.tab);
+  if (b.dataset.tab === "transactions") loadTransactions();
+}));
+$("#ov-month").addEventListener("change", renderOverview);
+let resizeTimer = null;
+addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(renderOverview, 150); });
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", renderOverview);
+
+(async function boot() {
+  try {
+    [OV, META] = await Promise.all([api("/api/overview"), api("/api/meta")]);
+    const months = OV.months.map(s => s.month).reverse();
+    $("#ov-month").innerHTML = months.map(m => `<option value="${m}">${monthLabel(m)}</option>`).join("");
+    $("#f-month").innerHTML += months.map(m => `<option value="${m}">${monthLabel(m)}</option>`).join("");
+    $("#f-account").innerHTML += META.accounts.map(a => `<option>${esc(a.name)}</option>`).join("");
+    $("#f-category").innerHTML += META.categories.map(c => `<option>${esc(c)}</option>`).join("");
+    renderOverview();
+    renderAccounts();
+  } catch (e) { showError(e); }
+})();
+</script>
+</body>
+</html>

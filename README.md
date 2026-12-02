@@ -85,6 +85,22 @@ python scripts/generate_snapshot.py 2026-08 --show   # inspect before sharing
 python scripts/export_analysis.py            # -> data/analysis_prompt.md
 ```
 
+### View your data (local dashboard)
+```bash
+python scripts/dashboard.py          # opens http://127.0.0.1:8765 ; Ctrl+C to stop
+```
+- **Overview:** income, spending, savings rate and net worth for a month;
+  income vs spending and net worth over time; spending by category (click one
+  to see its transactions); budgets.
+- **Transactions:** filter by month, account, type and category (including
+  uncategorized), search descriptions, with totals.
+- **Accounts & goals:** balances per account, debts, goals.
+
+It stays on this machine: the server listens on `127.0.0.1` only, opens the
+database read-only, rejects requests that don't come from a local address,
+and the page loads nothing from the internet. Numbers are computed live with
+the same code as `generate_snapshot.py`, so they always match the snapshots.
+
 ### Optional: pull from Dropbox
 Instead of local files, ingest straight from a Dropbox folder. Files are
 downloaded to a temp dir, ingested, then deleted — receipt images are never
@@ -112,6 +128,7 @@ python scripts/dropbox_sync.py pull --folder /Finance/Inbox --account "BCA Check
 | `pii.py` | Redact card/account/NPWP/phone/email/address from statement text |
 | `categorize.py` | Merchant→category learning loop + backfill |
 | `reconcile.py` | Report/remove fuzzy cross-source duplicate transactions |
+| `dashboard.py` | Local read-only web dashboard: overview charts, filterable transactions, accounts, debts, goals |
 | `generate_snapshot.py` | Monthly rollup → `snapshots` (income/expense/net worth/goals) |
 | `export_analysis.py` | Snapshots → paste-ready, Indonesia-localized Claude prompt |
 | `dropbox_sync.py` | Pull sheets/receipts/PDFs from a Dropbox folder into the pipeline |

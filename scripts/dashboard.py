@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Local, read-only dashboard for the finance database.
+
+    python scripts/dashboard.py            # opens http://127.0.0.1:8765
+    python scripts/dashboard.py --port 9000 --no-open
+
+PRIVACY: the server listens on 127.0.0.1 only (not your network), opens the
+database read-only, refuses requests whose Host header is not local (blocks
+DNS-rebinding from a web page), and the page loads nothing from the internet.
+Stop it with Ctrl+C.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sqlite3
+import sys
+import threading
+import webbrowser
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import parse_qs, urlparse
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import generate_snapshot as gs  # noqa: E402
+from init_db import DEFAULT_DB  # noqa: E402
+
+PAGE = Path(__file__).resolve().parent / "dashboard.html"
+MAX_ROWS = 2000
+
+
+def connect_ro(db: Path) -> sqlite3.Connection:
+    if not Path(db).exists():
+        raise SystemExit(f"Database not found: {db} (run init_db.py first)")
+    conn = sqlite3.connect(f"file:{Path(db).resolve()}?mode=ro", uri=True,
+                           check_same_thread=False)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+# ---- queries (each returns plain JSON-able data) --------------------------------
+
+def overview(conn: sqlite3.Connection) -> dict:
+    months = gs.months_with_data(conn)
+    snaps = [gs.build_snapshot(conn, m) for m in months]
+    return {"months": snaps}
+
+
+def meta(conn: sqlite3.Connection) -> dict:
+    balances = gs.account_balances(conn)
+    debt_names = {r[0].strip().lower() for r in conn.execute("SELECT name FROM debts")}
+    accounts = []
+    for r in conn.execute(
+        "SELECT a.id, a.name, a.type, a.starting_balance, COUNT(t.id) AS n, "
+        "MIN(t.date) AS first, MAX(t.date) AS last FROM accounts a "
+        "LEFT JOIN transactions t ON t.account_id=a.id GROUP BY a.id ORDER BY a.name"):
+        accounts.append({**dict(r), "balance": balances.get(r["id"]),
+                         "is_debt": r["name"].strip().lower() in debt_names})
+    debts = [dict(r) for r in conn.execute(
+        "SELECT name, current_balance, monthly_payment, interest_rate, start_date, notes "
+        "FROM debts ORDER BY current_balance DESC")]
+    goals = [dict(r) for r in conn.execute(
+        "SELECT g.name, g.target_amount, g.target_date, g.priority, "
+        "COALESCE(SUM(gc.amount), 0) AS saved FROM goals g "
+        "LEFT JOIN goal_contributions gc ON gc.goal_id=g.id GROUP BY g.id "
+        "ORDER BY CASE g.priority WHEN 'High' THEN 0 WHEN 'Medium' THEN 1 ELSE 2 END, g.name")]
+    categories = [r[0] for r in conn.execute("SELECT name FROM categories ORDER BY name")]
+    investments = conn.execute(
+        "SELECT COALESCE(SUM(v.market_value), 0) FROM investment_valuations v "
+        "WHERE v.date = (SELECT MAX(date) FROM investment_valuations w "
+        "WHERE w.investment_id = v.investment_id)").fetchone()[0]
+    assets = conn.execute(
+        "SELECT COALESCE(SUM(current_est_value), 0) FROM assets").fetchone()[0]
+    return {"accounts": accounts, "debts": debts, "goals": goals,
+            "categories": categories, "investments_total": investments,
+            "assets_total": assets, "baseline_income": gs.baseline_income(conn)}
+
+
+def transactions(conn: sqlite3.Connection, params: dict[str, str]) -> dict:
+    where, args = [], []
+    if params.get("month"):
+        where.append("substr(t.date,1,7)=?"); args.append(params["month"])
+    if params.get("account"):
+        where.append("a.name=?"); args.append(params["account"])
+    if params.get("type"):
+        where.append("t.type=?"); args.append(params["type"])
+    cat = params.get("category")
+    if cat == "(uncategorized)":
+        where.append("t.category_id IS NULL")
+    elif cat:
+        where.append("c.name=?"); args.append(cat)
+    if params.get("q"):
+        where.append("(t.merchant LIKE ? OR t.notes LIKE ?)")
+        args += [f"%{params['q']}%"] * 2
+    sql = ("SELECT t.id, t.date, t.amount, t.type, t.merchant, t.notes, t.source, "
+           "COALESCE(c.name, '') AS category, COALESCE(a.name, '') AS account "
+           "FROM transactions t LEFT JOIN categories c ON c.id=t.category_id "
+           "LEFT JOIN accounts a ON a.id=t.account_id"
+           + (" WHERE " + " AND ".join(where) if where else ""))
+    rows = [dict(r) for r in conn.execute(sql + " ORDER BY t.date DESC, t.id DESC", args)]
+    totals = {k: sum(r["amount"] for r in rows if r["type"] == k)
+              for k in ("income", "expense", "transfer")}
+    return {"rows": rows[:MAX_ROWS], "count": len(rows), "truncated": len(rows) > MAX_ROWS,
+            "totals": totals}
+
+
+# ---- server ---------------------------------------------------------------------
+
+def make_handler(conn: sqlite3.Connection, port: int):
+    allowed_hosts = {f"127.0.0.1:{port}", f"localhost:{port}"}
+    lock = threading.Lock()          # one read-only connection, one query at a time
+    routes = {
+        "/api/overview": lambda q: overview(conn),
+        "/api/meta": lambda q: meta(conn),
+        "/api/transactions": lambda q: transactions(conn, q),
+    }
+
+    class Handler(BaseHTTPRequestHandler):
+        server_version = "pfa-dashboard"
+
+        def log_message(self, *args):          # keep the terminal quiet
+            pass
+
+        def _send(self, status, body: bytes, ctype: str):
+            self.send_response(status)
+            self.send_header("Content-Type", ctype)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.send_header("Content-Security-Policy",
+                             "default-src 'self'; script-src 'self' 'unsafe-inline'; "
+                             "style-src 'self' 'unsafe-inline'; connect-src 'self'; "
+                             "img-src 'self' data:; frame-ancestors 'none'")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            if self.headers.get("Host") not in allowed_hosts:
+                return self._send(HTTPStatus.FORBIDDEN, b"forbidden", "text/plain")
+            url = urlparse(self.path)
+            if url.path in ("/", "/index.html"):
+                return self._send(HTTPStatus.OK, PAGE.read_bytes(), "text/html; charset=utf-8")
+            handler = routes.get(url.path)
+            if not handler:
+                return self._send(HTTPStatus.NOT_FOUND, b"not found", "text/plain")
+            query = {k: v[0] for k, v in parse_qs(url.query).items()}
+            try:
+                with lock:
+                    data = handler(query)
+            except sqlite3.Error as exc:
+                return self._send(HTTPStatus.INTERNAL_SERVER_ERROR,
+                                  json.dumps({"error": str(exc)}).encode(), "application/json")
+            self._send(HTTPStatus.OK, json.dumps(data).encode(), "application/json")
+
+    return Handler
+
+
+def main(argv=None) -> None:
+    ap = argparse.ArgumentParser(description="Local read-only finance dashboard.")
+    ap.add_argument("--db", type=Path, default=DEFAULT_DB)
+    ap.add_argument("--port", type=int, default=8765)
+    ap.add_argument("--no-open", action="store_true", help="don't open a browser tab")
+    args = ap.parse_args(argv)
+    conn = connect_ro(args.db)
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), make_handler(conn, args.port))
+    url = f"http://127.0.0.1:{args.port}/"
+    print(f"Dashboard: {url}  (local only, read-only; Ctrl+C to stop)")
+    if not args.no_open:
+        webbrowser.open(url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nStopped.")
+
+
+if __name__ == "__main__":
+    main()
