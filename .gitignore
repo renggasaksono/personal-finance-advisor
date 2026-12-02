@@ -14,3 +14,7 @@ __pycache__/
 .venv/
 venv/
 .DS_Store
+# Statements dropped in for import, and scrubbed copies (scripts/scrub.py)
+data/inbox/
+data/scrubbed/
+data/**/*.pdf

@@ -110,6 +110,7 @@ python scripts/dropbox_sync.py pull --folder /Finance/Inbox --account "BCA Check
 | `ingest_receipt.py` | Receipt photos → `transactions` via pluggable OCR (`ocr_engines.py`) |
 | `ingest_pdf.py` | PDF statements → `transactions` (text/OCR, local parser + opt-in `--ai`) |
 | `pii.py` | Redact card/account/NPWP/phone/email/address from statement text |
+| `scrub.py` | Scrubbed **copies** of PDF/XLSX/CSV/DOCX/TXT for sharing (names, IDs, phones, cards, accounts, addresses) |
 | `categorize.py` | Merchant→category learning loop + backfill |
 | `reconcile.py` | Report/remove fuzzy cross-source duplicate transactions |
 | `generate_snapshot.py` | Monthly rollup → `snapshots` (income/expense/net worth/goals) |
@@ -168,3 +169,41 @@ python scripts/ingest_pdf.py data/x.pdf --ai --no-redact   # opt out (not advise
 Note: structured identifiers are removed deterministically; **cardholder names
 and free-form addresses are only best-effort** (names need NER) — review the
 `pii.py` preview if a statement puts a name in an unusual place.
+
+### Scrubbing documents before you share them (`scrub.py`)
+To show a statement, spreadsheet or letter to an advisor (or to Claude), make a
+scrubbed **copy** first. It runs fully offline: [Microsoft Presidio](https://github.com/microsoft/presidio)
+finds the data (with Indonesian rules for BCA-style lines, NIK, NPWP, +62
+phones, labels like `Nama:` / `Kepada Yth.`), and [PyMuPDF](https://pymupdf.readthedocs.io)
+does real PDF redaction: the text under each box is deleted, not covered.
+Originals are never changed. Output goes to `data/scrubbed/` (git-ignored).
+```bash
+python scripts/scrub.py data/inbox/bca                 # whole folder
+python scripts/scrub.py statement.pdf --out ~/Desktop/share
+python scripts/scrub.py file.xlsx --check              # counts only, writes nothing
+python scripts/scrub.py file.pdf --show                # list each value found (your terminal only)
+python scripts/scrub.py letter.docx --ner              # + name model for free text
+python scripts/scrub.py file.pdf --term "Endah" --allow "BCA"
+```
+- **Replaced:** names (`[NAME_1]`), phone, email, NIK, NPWP, card, account,
+  IBAN, address, date of birth. **Kept:** amounts, dates, merchants. The same
+  value always gets the same tag in a file, so you can still see that
+  `[NAME_3]` received five transfers.
+- **Your own names:** `owner_names` in the profile plus one name per line in
+  `data/pii_terms.txt` (git-ignored) are always removed. Words to never remove
+  go in `data/pii_allow.txt`.
+- **Spreadsheets:** a header or label cell such as `Nama`, `No Rekening`,
+  `Alamat`, `NIK` or `Telp` marks the cell to its right and the column below
+  it. Formulas are left alone. Pictures and pivot tables are removed.
+- **PDFs:** metadata, links, attachments, form values and hidden text are
+  stripped. Scanned pages are OCR'd with Tesseract (`ind+eng`). A page that
+  can't be read stops that file from being written. Each output is re-read to
+  check nothing detectable is left. Encrypted PDFs use `PFA_PDF_PASSWORD` or
+  prompt you.
+- **Word:** body, tables, headers, footers, footnotes, comments, tracked
+  deletions, field codes and author fields.
+- **`--ner`** adds spaCy's multilingual model (`xx_ent_wiki_sm`) for names in
+  free text (letters, notes). It is off by default because it also flags
+  merchants. Install it once with `python -m spacy download xx_ent_wiki_sm`.
+- **Review the copy before sharing.** No tool catches everything. Pictures
+  inside Word files are not read.
