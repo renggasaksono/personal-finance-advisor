@@ -24,3 +24,9 @@ anthropic>=0.40
 
 # Dropbox folder sync (scripts/dropbox_sync.py)
 dropbox>=11.36
+
+# Document scrubbing (scripts/scrub.py), fully offline
+presidio-analyzer>=2.2   # PII detection engine (pulls in spaCy; no model needed)
+pymupdf>=1.24            # true PDF redaction + OCR hook (Tesseract, see above)
+python-docx>=1.1         # Word documents
+# Optional name model for --ner:  python -m spacy download xx_ent_wiki_sm
