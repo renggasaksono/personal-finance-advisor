@@ -11,8 +11,9 @@ numbers:
     spending, so calling it a transfer would make it vanish.
 So transfer rules depend on what you actually track (Context): card payments
 are transfers only if a 'credit' account exists, e-wallet top-ups only if that
-wallet is one of your accounts, and money to/from your own name only if
-`owner_names` is set in the profile.
+wallet is one of your accounts, money to/from your own name only if
+`owner_names` is set in the profile, and a rental operator's payout (Travelio)
+only if its owner statements are imported (rental.py counts that income).
 """
 from __future__ import annotations
 
@@ -49,6 +50,18 @@ _EWALLET_RE = re.compile(
     r"(?<![a-z])(gopay|go-pay|ovo|dana|shopee\s*pay|linkaja|link\s*aja|isaku|flip)(?![a-z])",
     re.I)
 
+# Payout from a rental operator into the bank: Travelio pays owners as
+# PT Horizon Internusa ('BI-FAST CR / TRANSFER DR 014 HORIZON INTERNUSA').
+# Only credits: a payment TO the operator stays spending.
+_RENTAL_PAYOUT_RE = re.compile(r"travelio|horizon\s*internusa", re.I)
+_INCOMING_RE = re.compile(r"\b(?:CR|KR)\b")
+
+
+def is_rental_payout(line: str) -> bool:
+    """A bank credit paying out rental income from an operator."""
+    return bool(_RENTAL_PAYOUT_RE.search(line) and _INCOMING_RE.search(line))
+
+
 # A line that moves money by bank transfer (needed before an owner-name match
 # counts: a QR payment to a shop that shares your name is still spending).
 _TRANSFER_WORD_RE = re.compile(r"\b(?:transfer|trsf|trf|bi-fast|switching)\b", re.I)
@@ -65,6 +78,7 @@ class Context:
     has_credit_account: bool = True
     ewallets: frozenset[str] | None = None        # wallet keys; None = any
     owner_names: tuple[str, ...] = ()
+    tracks_rental: bool = True                     # operator statements imported
 
     def tracks_wallet(self, line: str) -> bool:
         found = {_wallet_key(m) for m in _EWALLET_RE.findall(line)}
@@ -86,10 +100,15 @@ def load_context(conn: sqlite3.Connection) -> Context:
         "SELECT value FROM family_profile WHERE key='owner_names'").fetchone()
     owners = tuple(re.sub(r"\s+", " ", n.strip().lower())
                    for n in (row[0].split(",") if row else []) if n.strip())
+    try:
+        rental = conn.execute("SELECT 1 FROM properties LIMIT 1").fetchone() is not None
+    except sqlite3.OperationalError:              # DB from before the rental tables
+        rental = False
     return Context(
         has_credit_account=any(t == "credit" for _, t in accounts),
         ewallets=frozenset(wallets),
         owner_names=owners,
+        tracks_rental=rental,
     )
 
 
@@ -115,6 +134,8 @@ def is_transfer(line: str, source_type: str | None = None,
             return True                  # the wallet we are reading was topped up
         if ctx.tracks_wallet(line):
             return True
+    if ctx.tracks_rental and source_type != "cc" and is_rental_payout(line):
+        return True                      # income already counted from the statement
     # Own-name transfer, but not its fee ('BI-FAST DB / BIAYA TXN KE 008 <owner>'):
     # the fee is money really paid to the bank.
     if (ctx.owner_names and _TRANSFER_WORD_RE.search(line)

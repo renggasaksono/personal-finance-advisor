@@ -195,6 +195,83 @@ CREATE TABLE IF NOT EXISTS statements (
     ingested_at  TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
+-- ===== Rental property (managed by an operator such as Travelio) ==========
+-- See scripts/rental.py. Local only: never part of a snapshot.
+
+-- One managed unit. The asset row holds its value (for yield); listing_key is
+-- the operator's listing title, normalized, used to match statement files.
+-- account_id is the operator's ledger account (e.g. 'Travelio'), whose income
+-- and expense rows carry each statement's figures.
+CREATE TABLE IF NOT EXISTS properties (
+    id          INTEGER PRIMARY KEY,
+    asset_id    INTEGER NOT NULL UNIQUE REFERENCES assets(id) ON DELETE CASCADE,
+    manager     TEXT    NOT NULL DEFAULT 'travelio',
+    listing_key TEXT    NOT NULL UNIQUE,
+    account_id  INTEGER REFERENCES accounts(id) ON DELETE SET NULL
+);
+
+-- One owner statement per property per month. Amounts are positive IDR:
+-- net_payout = rent_owner + reimbursements - fee_vat - deductions - deductions_vat.
+-- rent_owner is already net of the operator's commission (shown separately).
+CREATE TABLE IF NOT EXISTS property_statements (
+    id             INTEGER PRIMARY KEY,
+    property_id    INTEGER NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+    month          TEXT    NOT NULL,              -- 'YYYY-MM'
+    rent_owner     INTEGER NOT NULL DEFAULT 0,
+    commission     INTEGER NOT NULL DEFAULT 0,
+    fee_vat        INTEGER NOT NULL DEFAULT 0,
+    reimbursements INTEGER NOT NULL DEFAULT 0,
+    deductions     INTEGER NOT NULL DEFAULT 0,
+    deductions_vat INTEGER NOT NULL DEFAULT 0,
+    net_payout     INTEGER NOT NULL,
+    paid_date      TEXT,                          -- NULL until the statement says Paid
+    paid_amount    INTEGER,
+    file_hash      TEXT,
+    UNIQUE (property_id, month)
+);
+
+-- Statement lines by kind (rent / reimbursement / insurance / maintenance /
+-- other_income / other_cost). Free-text descriptions are NOT stored: they hold
+-- unit and tower numbers. booking_ref is the operator's booking code.
+CREATE TABLE IF NOT EXISTS property_statement_lines (
+    id           INTEGER PRIMARY KEY,
+    statement_id INTEGER NOT NULL REFERENCES property_statements(id) ON DELETE CASCADE,
+    kind         TEXT    NOT NULL,
+    amount       INTEGER NOT NULL,                -- owner column, signed as printed
+    commission   INTEGER NOT NULL DEFAULT 0,
+    vat          INTEGER NOT NULL DEFAULT 0,      -- signed as printed (negative)
+    booking_ref  TEXT
+);
+
+-- Bookings from the monthly booking report (no guest names).
+CREATE TABLE IF NOT EXISTS property_bookings (
+    id          INTEGER PRIMARY KEY,
+    property_id INTEGER NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+    booking_ref TEXT    NOT NULL UNIQUE,
+    booked_date TEXT,
+    check_in    TEXT    NOT NULL,
+    check_out   TEXT    NOT NULL,
+    no_show     INTEGER NOT NULL DEFAULT 0,
+    amount      INTEGER NOT NULL DEFAULT 0
+);
+
+-- A cost paid from your own bank / card for one property (IPL, PBB, ...).
+CREATE TABLE IF NOT EXISTS property_cost_links (
+    transaction_id INTEGER PRIMARY KEY REFERENCES transactions(id) ON DELETE CASCADE,
+    property_id    INTEGER NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+    kind           TEXT    NOT NULL               -- ipl / pbb / utilities / maintenance / other
+);
+
+-- Text in a transaction's description -> property + kind, applied by
+-- `rental.py rule apply` (and after each Travelio import).
+CREATE TABLE IF NOT EXISTS property_cost_rules (
+    id          INTEGER PRIMARY KEY,
+    pattern     TEXT    NOT NULL,                 -- case-insensitive substring
+    property_id INTEGER NOT NULL REFERENCES properties(id) ON DELETE CASCADE,
+    kind        TEXT    NOT NULL,
+    UNIQUE (pattern, property_id)
+);
+
 -- ===== Reporting ========================================================
 
 -- Monthly rollup. THIS is the only table whose contents get sent to Claude.
@@ -219,6 +296,12 @@ CREATE TABLE IF NOT EXISTS snapshots (
 # Tables in dependency-safe drop order (children before parents).
 _DROP_ORDER = [
     "snapshots",
+    "property_cost_rules",
+    "property_cost_links",
+    "property_bookings",
+    "property_statement_lines",
+    "property_statements",
+    "properties",
     "statements",
     "debts",
     "assets",

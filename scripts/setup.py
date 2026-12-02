@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Manage reference data: accounts, debts, goals, budgets, categories, profile.
+"""Manage reference data: accounts, debts, assets, goals, budgets, categories, profile.
 
 Everything the ingesters don't create — so setting up a real DB never needs
 raw SQL. Amounts accept plain numbers, Indonesian formatting, or jt/rb
@@ -14,6 +14,11 @@ Usage:
     python scripts/setup.py debt add "KPR Mandiri" --balance 450jt --payment 5.2jt --rate 7.5
     python scripts/setup.py debt set "BCA Credit Card" --balance 9687566
     python scripts/setup.py debt list
+    python scripts/setup.py debt set "KPA BCA" --asset "Apartment A"   # mortgage on a property
+
+    python scripts/setup.py asset add "Apartment A" --value 650jt --acquired 500jt --acquired-date 2019-03-01
+    python scripts/setup.py asset set "Apartment A" --value 700jt --valued 2026-12-01
+    python scripts/setup.py asset list
 
     python scripts/setup.py goal add "Emergency Fund" --target 75jt --date 2027-06-01 --priority High
     python scripts/setup.py goal contribute "Emergency Fund" 2jt --date 2026-11-01
@@ -41,6 +46,7 @@ from init_db import DEFAULT_DB, connect                 # noqa: E402
 from ingest_sheet import parse_amount, parse_date       # noqa: E402
 
 ACCOUNT_TYPES = ("bank", "cash", "ewallet", "credit", "other")
+ASSET_TYPES = ("property", "vehicle", "valuable", "other")
 CATEGORY_TYPES = ("fixed", "variable", "irregular")
 PRIORITIES = ("High", "Medium", "Low")
 _MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
@@ -123,7 +129,7 @@ def _table(headers: list[str], rows: list[tuple], right: set[int] = frozenset())
 # Lookups (case-insensitive by name)
 # --------------------------------------------------------------------------
 
-_SINGULAR = {"accounts": "account", "debts": "debt", "goals": "goal",
+_SINGULAR = {"accounts": "account", "debts": "debt", "goals": "goal", "assets": "asset",
              "categories": "category"}
 
 
@@ -202,7 +208,7 @@ def account_list(conn, a) -> None:
 # debt
 # --------------------------------------------------------------------------
 
-def _debt_values(a) -> dict:
+def _debt_values(a, conn=None) -> dict:
     vals = {}
     if a.balance is not None:
         vals["current_balance"] = parse_idr(a.balance)
@@ -218,6 +224,9 @@ def _debt_values(a) -> dict:
         vals["start_date"] = parse_day(a.start)
     if a.notes is not None:
         vals["notes"] = a.notes
+    if conn is not None and getattr(a, "asset", None) is not None:
+        # --asset NAME links the debt (e.g. a KPA) to a property; --asset "" unlinks.
+        vals["linked_asset_id"] = _get(conn, "assets", a.asset)[0] if a.asset else None
     return vals
 
 
@@ -234,7 +243,7 @@ def debt_add(conn, a) -> None:
         raise SetupError(f"Debt {a.name!r} already exists (use 'debt set').")
     if a.balance is None:
         raise SetupError("debt add needs --balance (the amount currently owed).")
-    vals = _debt_values(a)
+    vals = _debt_values(a, conn)
     cols = ["name"] + list(vals)
     conn.execute(f"INSERT INTO debts ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
                  [a.name] + list(vals.values()))
@@ -246,10 +255,10 @@ def debt_add(conn, a) -> None:
 
 def debt_set(conn, a) -> None:
     did, name = _get(conn, "debts", a.name)
-    vals = _debt_values(a)
+    vals = _debt_values(a, conn)
     if not vals:
         raise SetupError("Nothing to change: pass --balance, --payment, --rate, "
-                         "--principal, --start or --notes.")
+                         "--principal, --start, --notes or --asset.")
     conn.execute(f"UPDATE debts SET {', '.join(f'{c}=?' for c in vals)} WHERE id=?",
                  list(vals.values()) + [did])
     print(f"Updated debt {name!r}: " + ", ".join(
@@ -274,6 +283,79 @@ def debt_list(conn, a) -> None:
     total = sum(r[1] for r in rows)
     pay = sum(r[2] or 0 for r in rows)
     print(f"\nTotal owed {total:,}; payments {pay:,}/month.")
+
+
+# --------------------------------------------------------------------------
+# asset (property / vehicle / valuable): counted in net worth; a property's
+# value is also the base for its rental yield (rental.py)
+# --------------------------------------------------------------------------
+
+def _asset_values(a) -> dict:
+    vals = {}
+    if a.type is not None:
+        vals["type"] = a.type
+    if a.value is not None:
+        vals["current_est_value"] = parse_idr(a.value)
+    if a.acquired is not None:
+        vals["acquired_value"] = parse_idr(a.acquired)
+    if a.acquired_date is not None:
+        vals["acquired_date"] = parse_day(a.acquired_date)
+    if a.valued is not None:
+        vals["valuation_date"] = parse_day(a.valued)
+    if a.notes is not None:
+        vals["notes"] = a.notes
+    return vals
+
+
+def asset_add(conn, a) -> None:
+    if _exists(conn, "assets", a.name):
+        raise SetupError(f"Asset {a.name!r} already exists (use 'asset set').")
+    if a.value is None:
+        raise SetupError("asset add needs --value (current estimated value).")
+    vals = _asset_values(a)
+    vals.setdefault("type", "property")
+    cols = ["name"] + list(vals)
+    conn.execute(f"INSERT INTO assets ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                 [a.name] + list(vals.values()))
+    print(f"Added asset {a.name!r}: value {vals['current_est_value']:,}.")
+
+
+def asset_set(conn, a) -> None:
+    aid, name = _get(conn, "assets", a.name)
+    vals = _asset_values(a)
+    if a.rename:
+        if _exists(conn, "assets", a.rename) and a.rename.lower() != name.lower():
+            raise SetupError(f"Asset {a.rename!r} already exists.")
+        vals["name"] = a.rename
+    if not vals:
+        raise SetupError("Nothing to change: pass --value, --acquired, --acquired-date, "
+                         "--valued, --type, --notes or --rename.")
+    conn.execute(f"UPDATE assets SET {', '.join(f'{c}=?' for c in vals)} WHERE id=?",
+                 list(vals.values()) + [aid])
+    print(f"Updated asset {name!r}: " + ", ".join(
+        f"{k}={_fmt(v) if isinstance(v, int) else v}" for k, v in vals.items()) + ".")
+
+
+def asset_remove(conn, a) -> None:
+    aid, name = _get(conn, "assets", a.name)
+    managed = conn.execute("SELECT COUNT(*) FROM properties WHERE asset_id=?", (aid,)).fetchone()[0]
+    if managed and not a.force:
+        raise SetupError(f"{name!r} has imported rental statements; removing it deletes them. "
+                         "Pass --force to remove anyway.")
+    conn.execute("DELETE FROM assets WHERE id=?", (aid,))
+    print(f"Removed asset {name!r}.")
+
+
+def asset_list(conn, a) -> None:
+    rows = conn.execute("SELECT name, type, current_est_value, acquired_value, acquired_date, "
+                        "valuation_date FROM assets ORDER BY current_est_value DESC").fetchall()
+    if not rows:
+        print("No assets recorded.")
+        return
+    _table(["asset", "type", "value", "acquired for", "acquired", "valued"],
+           [(n, t, _fmt(v), _fmt(av), ad or "-", vd or "-") for n, t, v, av, ad, vd in rows],
+           {2, 3})
+    print(f"\nTotal value {sum(r[2] for r in rows):,}.")
 
 
 # --------------------------------------------------------------------------
@@ -521,9 +603,28 @@ def build_parser() -> argparse.ArgumentParser:
         c.add_argument("--principal", help="Original amount borrowed")
         c.add_argument("--start", help="Start date")
         c.add_argument("--notes")
+        c.add_argument("--asset", help="Asset this loan finances (e.g. a KPA on an apartment); "
+                       "'' to unlink")
     c = cmd(debt, "remove", debt_remove, "Remove a debt")
     c.add_argument("name")
     cmd(debt, "list", debt_list, "List debts")
+
+    ast = group("asset", "Property, vehicles and other things you own")
+    for name, fn in (("add", asset_add), ("set", asset_set)):
+        c = cmd(ast, name, fn, f"{name.title()} an asset")
+        c.add_argument("name")
+        c.add_argument("--value", help="Current estimated value")
+        c.add_argument("--type", choices=ASSET_TYPES)
+        c.add_argument("--acquired", help="Purchase price")
+        c.add_argument("--acquired-date", help="Purchase date")
+        c.add_argument("--valued", help="Date of the current value estimate")
+        c.add_argument("--notes")
+        if name == "set":
+            c.add_argument("--rename")
+    c = cmd(ast, "remove", asset_remove, "Remove an asset")
+    c.add_argument("name")
+    c.add_argument("--force", action="store_true", help="Also delete its rental data")
+    cmd(ast, "list", asset_list, "List assets")
 
     goal = group("goal", "Savings goals and contributions")
     c = cmd(goal, "add", goal_add, "Add a goal")

@@ -115,6 +115,7 @@ td.muted { color: var(--text-muted); }
     <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
     <button role="tab" data-tab="transactions" aria-selected="false">Transactions</button>
     <button role="tab" data-tab="accounts" aria-selected="false">Accounts &amp; goals</button>
+    <button role="tab" data-tab="property" aria-selected="false">Property</button>
   </nav>
   <div class="spacer"></div>
   <span class="badge-local">Local only · read-only</span>
@@ -183,6 +184,24 @@ td.muted { color: var(--text-muted); }
     <div class="grid2">
       <div class="card"><h2>Debts</h2><p class="sub">Balances are entered by hand with setup.py debt set.</p><div id="debts"></div></div>
       <div class="card"><h2>Goals</h2><p class="sub">Saved so far against each target.</p><div id="goals"></div></div>
+    </div>
+  </section>
+
+  <section id="tab-property" hidden>
+    <div class="controls">
+      <label class="ctl">Property <select id="pr-prop"></select></label>
+    </div>
+    <div class="tiles" id="pr-tiles"></div>
+    <div class="card" style="margin-bottom:12px">
+      <h2>Rent and net income per month</h2>
+      <p class="sub">Rent before Travelio's commission vs what you keep after commission, VAT, deductions and the costs you pay yourself (tagged with rental.py). Months without a statement are blank.</p>
+      <div class="legend" id="pr-lg"></div>
+      <div class="chart" id="pr-chart"></div>
+    </div>
+    <div class="card">
+      <h2>Monthly detail</h2>
+      <p class="sub" id="pr-sub"></p>
+      <div class="table-wrap" id="pr-table"></div>
     </div>
   </section>
 </main>
@@ -270,7 +289,7 @@ function groupedBars(host, labels, series) {
   const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, height: H, role: "img",
     "aria-label": series.map(s => s.name).join(" and ") + " by month" }, host);
   const max = Math.max(1, ...series.flatMap(s => s.values));
-  const sc = nice(0, max);
+  const sc = nice(Math.min(0, ...series.flatMap(s => s.values)), max);   // losses go below 0
   const y = v => m.t + (H - m.t - m.b) * (1 - (v - sc.lo) / (sc.hi - sc.lo));
   sc.ticks.forEach(v => {
     el("line", { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), stroke: css(v === 0 ? "--axis" : "--grid") }, svg);
@@ -284,6 +303,7 @@ function groupedBars(host, labels, series) {
     series.forEach((s, j) => {
       const v = s.values[i];
       if (v > 0) el("path", { d: roundedBar(gx + j * (bw + gap), y(0), bw, y(0) - y(v), 4), fill: s.color }, svg);
+      else if (v < 0) el("rect", { x: gx + j * (bw + gap), y: y(0), width: bw, height: y(v) - y(0), fill: s.color }, svg);
     });
     el("text", { x: m.l + band * i + band / 2, y: H - 8, "text-anchor": "middle" }, svg).textContent = monthShort(lab);
     const hit = el("rect", { x: m.l + band * i, y: m.t, width: band, height: H - m.t - m.b,
@@ -341,7 +361,8 @@ function renderOverview() {
   const snap = months.find(s => s.month === sel);
   const rate = snap.savings_rate == null ? "–" : (snap.savings_rate * 100).toFixed(1).replace(".", ",") + "%";
   $("#tiles").innerHTML = [
-    ["Income", fmt(snap.total_income), snap.income_basis === "actual" ? "From imported statements" : "Baseline from profile (no income rows)"],
+    ["Income", fmt(snap.total_income), snap.income_basis === "actual" ? "From imported statements"
+      : snap.income_basis === "baseline+rental" ? "Baseline from profile + rental statements" : "Baseline from profile (no income rows)"],
     ["Spending", fmt(snap.total_expense), "Excludes transfers"],
     ["Saved", fmt(snap.total_savings), "Savings rate " + rate],
     ["Net worth", fmt(snap.net_worth), "At end of " + monthLabel(snap.month)],
@@ -349,12 +370,12 @@ function renderOverview() {
 
   const labels = months.map(s => s.month);
   const inc = { name: "Income", color: css("--series-1"), values: months.map(s => s.total_income),
-    note: i => months[i].income_basis === "baseline" ? " (baseline, no income rows)" : "" };
+    note: i => months[i].income_basis === "baseline" ? " (baseline, no income rows)" : months[i].income_basis === "baseline+rental" ? " (baseline + rental)" : "" };
   const exp = { name: "Spending", color: css("--series-2"), values: months.map(s => s.total_expense) };
   $("#lg-flow").innerHTML = [inc, exp].map(s => `<span><i style="background:${s.color}"></i>${s.name}</span>`).join("");
   groupedBars($("#ch-flow"), labels, [inc, exp]);
   $("#tb-flow").innerHTML = table(["Month", "Income", "Spending", "Saved"],
-    months.map(s => [monthLabel(s.month), fmt(s.total_income) + (s.income_basis === "baseline" ? " (baseline)" : ""), fmt(s.total_expense), fmt(s.total_savings)]));
+    months.map(s => [monthLabel(s.month), fmt(s.total_income) + (s.income_basis === "baseline" ? " (baseline)" : s.income_basis === "baseline+rental" ? " (baseline + rental)" : ""), fmt(s.total_expense), fmt(s.total_savings)]));
   lineChart($("#ch-nw"), labels, months.map(s => s.net_worth), css("--series-1"), "Net worth");
   $("#tb-nw").innerHTML = table(["Month", "Net worth"], months.map(s => [monthLabel(s.month), fmt(s.net_worth)]));
 
@@ -438,11 +459,53 @@ function renderAccounts() {
   }).join("") : `<p class="empty">No goals yet. Add one with <code>setup.py goal add</code>.</p>`;
 }
 
+// ---- property ---------------------------------------------------------------------
+let PROPS = null;
+const pct = v => v == null ? "–" : (v * 100).toFixed(1).replace(".", ",") + "%";
+async function loadProperties() {
+  try {
+    if (!PROPS) {
+      PROPS = (await api("/api/properties")).properties;
+      $("#pr-prop").innerHTML = PROPS.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join("");
+    }
+    renderProperty();
+  } catch (e) { showError(e); }
+}
+function renderProperty() {
+  if (!PROPS) return;
+  if (!PROPS.length) { $("#pr-tiles").innerHTML = `<p class="empty">No properties yet. Import Travelio statements with <code>ingest_travelio.py</code>.</p>`; return; }
+  const p = PROPS.find(x => String(x.id) === $("#pr-prop").value) || PROPS[0];
+  const t = p.ttm, rows = p.months;
+  const occ = rows.filter(r => r.occupancy != null && t && r.month >= t.from);
+  const avgOcc = occ.length ? occ.reduce((s, r) => s + r.occupancy, 0) / occ.length : null;
+  $("#pr-tiles").innerHTML = [
+    ["Net income, 12 months", t ? fmt(t.net_income) : "–", t ? `${monthLabel(t.from)} – ${monthLabel(t.to)} · ${t.months_with_statement} month(s) with a statement` : "No statements"],
+    ["Net yield", t ? pct(t.net_yield) : "–", p.value ? "On value " + fmt(p.value) : "Set a value: setup.py asset set"],
+    ["Occupancy", pct(avgOcc), occ.length ? `Average of ${occ.length} month(s) with a booking report` : "No booking reports in this period"],
+    ["Mortgage", p.mortgage_monthly ? fmt(p.mortgage_monthly) : "–", p.mortgage_monthly ? "Per month (linked debt)" : "No debt linked to this asset"],
+  ].map(([k, v, s]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${esc(s)}</div></div>`).join("");
+  const shown = rows.filter(r => r.has_statement || r.own_costs);
+  const rent = { name: "Rent", color: css("--series-1"), values: shown.map(r => r.rent_gross || 0) };
+  const net = { name: "Net income", color: css("--series-2"), values: shown.map(r => r.net_income) };
+  $("#pr-lg").innerHTML = [rent, net].map(s => `<span><i style="background:${s.color}"></i>${s.name}</span>`).join("");
+  groupedBars($("#pr-chart"), shown.map(r => r.month), [rent, net]);
+  $("#pr-sub").textContent = "Fee = Travelio commission + VAT. Deductions = insurance and work orders Travelio took from the payout. Reimbursements = IPL / utilities / internet Travelio paid back.";
+  $("#pr-table").innerHTML = table(["Month", "Rent", "Fee", "Deductions", "Reimbursed", "Payout", "Own costs", "Net income", "Nights", "Occupancy"],
+    rows.slice().reverse().map(r => r.has_statement || r.own_costs ? [
+      monthLabel(r.month) + (r.has_statement && !r.paid_date && r.net_payout > 0 ? " (not paid yet)" : ""),
+      fmt(r.rent_gross), fmt(r.commission == null ? null : r.commission + r.fee_vat), fmt(r.deductions),
+      fmt(r.reimbursements), fmt(r.net_payout), fmt(r.own_costs), fmt(r.net_income),
+      r.nights == null ? "–" : r.nights, pct(r.occupancy)]
+      : [monthLabel(r.month) + " (no statement)", "", "", "", "", "", "", "", "", ""]));
+}
+$("#pr-prop").addEventListener("change", renderProperty);
+
 // ---- tabs & boot ---------------------------------------------------------------------
 function selectTab(name) {
   document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === name));
   document.querySelectorAll("main > section").forEach(s => s.hidden = s.id !== "tab-" + name);
   if (name === "overview") renderOverview();
+  if (name === "property") loadProperties();
 }
 document.querySelectorAll("nav button").forEach(b => b.addEventListener("click", () => {
   selectTab(b.dataset.tab);
