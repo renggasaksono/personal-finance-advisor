@@ -222,3 +222,45 @@ def test_ftscy_amount_kept_and_digit_led_notes(sc):
     assert "12345.67" in out and "ARISAN" not in out      # amount is not a phone
     out = _s(sc, "TRSF E-BANKING DB\n0410/FTSCY/WS00001\n1500000.00\n1X2\nANDI BUDI WIJAYA")
     assert "ANDI" not in out and "1500000.00" in out
+
+
+@pytest.mark.parametrize("text", [
+    "Pemilik Kartu Utama\nBUDI SANTOSO\nNomor Kartu Utama (Primary)\n4111 11** **** 1111",
+    "Pemegang Kartu\nBUDI SANTOSO\nNomor Kartu",
+    "Cardholder Name: BUDI SANTOSO",
+    "Nama Pemegang Kartu\nBudi Santoso",
+])
+def test_card_statement_holder_on_next_line(sc, text):
+    out = _s(sc, text)
+    assert "BUDI" not in out.upper() and "SANTOSO" not in out.upper()
+    assert "Nomor Kartu" in out or "Kartu" not in text.split("\n")[-1]
+
+
+def test_card_statement_pdf_holder_removed(sc, tmp_path):
+    doc = pymupdf.open()
+    page = doc.new_page()
+    for i, line in enumerate(["Total Tagihan", "Rp. 1,234,567.00", "Pemilik Kartu Utama",
+                              "BUDI SANTOSO", "Nomor Kartu Utama (Primary)", "4111 11** **** 1111"]):
+        page.insert_text((72, 72 + 18 * i), line, fontsize=10)
+    src, dst = tmp_path / "cc.pdf", tmp_path / "cc.scrubbed.pdf"
+    doc.save(src)
+    assert scrub.scrub_file(src, dst, sc).written
+    text = pymupdf.open(dst)[0].get_text()
+    assert "BUDI" not in text and "SANTOSO" not in text and "11**" not in text
+    assert "Rp. 1,234,567.00" in text and "Nomor Kartu Utama" in text
+
+
+def test_holder_above_masked_card_in_transaction_table(sc):
+    out = _s(sc, "Pembayaran Kartu Kredit\n1,234,567.00 CR\nBUDI SANTOSO\n411111******1111\n05 Nov 2026")
+    assert "SANTOSO" not in out and "1,234,567.00 CR" in out and "05 Nov 2026" in out
+
+
+def test_boilerplate_after_card_labels_kept(sc):
+    text = "Pemegang Kartu wajib membayar tagihan Kartu Kredit Jenius tepat waktu."
+    assert _s(sc, text) == text
+    assert "Jenius" in _s(sc, "Pemilik Kartu\nJenius Visa")
+
+
+def test_holder_after_card_brand_word(sc):
+    out = _s(sc, "1,234,567.00 CR\nx-Card BUDISANTOSO\n411111******1111\n05 Nov 2026")
+    assert "BUDISANTOSO" not in out and "x-Card" in out and "05 Nov 2026" in out

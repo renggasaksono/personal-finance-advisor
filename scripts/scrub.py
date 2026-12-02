@@ -78,6 +78,17 @@ _NAME = rf"{_WORD}(?:[ \t]+{_WORD}){{0,5}}"
 # Noise BCA prints after a payee's name.
 _NAME_TAIL = re.compile(r"(?:[ \t]+(?:M-BCA|MBKBKE\b.*|Kota\b.*))+$", re.I)
 _HONORIFIC = r"(?:(?:Bpk|Bapak|Ibu|Sdr|Sdri|Tn|Ny|Nn|Mr|Mrs|Ms)\.?[ \t]+)?"
+# A capitalised name of up to five words; case-sensitive even inside re.I rules.
+_CAP_NAME = r"(?-i:[A-Z][A-Za-z.'`-]*(?:[ \t]+[A-Z][A-Za-z.'`-]*){0,4})"
+# Capitalised words on statements that are not people.
+_PRODUCT_WORDS = {"jenius", "bank", "kartu", "kredit", "utama", "tambahan", "smbc", "bca",
+                  "primary", "supplementary", "nomor", "total", "tagihan", "indonesia",
+                  "visa", "mastercard", "debit", "card", "credit"}
+
+
+def _not_product_word(m: re.Match) -> bool:
+    first = m.group("v").split()[0].lower().strip(".,")
+    return first not in _PRODUCT_WORDS
 
 # (entity, pattern, score, group, validate)
 def _nik_ok(m: re.Match) -> bool:
@@ -111,12 +122,27 @@ RULES = [
         0.75, "v", None),
     # Salary / auto-credit payer: 'NTRF@... @BCA... @ @PT MAJU JAYA'.
     ("PERSON", re.compile(r"@[ \t]*@[ \t]*(?P<v>[A-Za-z][^@\n/]*)"), 0.7, "v", None),
-    # Labelled names: 'Nama: Budi', 'Kepada Yth. Ibu Dewi Lestari'.
+    # Labelled names: 'Nama: Budi', 'Kepada Yth. Ibu Dewi Lestari', and card
+    # statements that print the label on one line and the holder on the next
+    # ('Pemilik Kartu Utama\nBUDI SANTOSO', 'Pemegang Kartu\nBUDI SANTOSO').
     ("PERSON", re.compile(
-        r"\b(?:Nama(?:[ \t]+(?:Nasabah|Pemilik|Lengkap))?|Name|Customer[ \t]+Name|"
-        r"Atas[ \t]+Nama|a\.n\.|Kepada[ \t]+Yth\.?|Yth\.)[ \t]*[:.]?[ \t]*"
-        + _HONORIFIC + r"(?P<v>[A-Z][A-Za-z.'`-]*(?:[ \t]+[A-Z][A-Za-z.'`-]*){0,4})", re.I),
-        0.7, "v", None),
+        r"\b(?:Nama(?:[ \t]+(?:Nasabah|Pemilik|Lengkap|Pemegang[ \t]+Kartu))?|Name|"
+        r"Customer[ \t]+Name|Atas[ \t]+Nama|a\.n\.|Kepada[ \t]+Yth\.?|Yth\.|"
+        r"(?:Pemilik|Pemegang)[ \t]+Kartu(?:[ \t]+(?:Utama|Tambahan))?|"
+        r"(?:Primary[ \t]+|Supplementary[ \t]+)?Card[ \t]*holder(?:[ \t]+Name)?)"
+        # The next line counts only if it is not another label ('No. Rekening: ...').
+        r"[ \t]*[:.]?[ \t]*(?:\n[ \t]*(?!(?:No|Nomor)\b)(?![^\n]*:))?"
+        # Names are capitalised (case-sensitive here), so running text after a
+        # label ('Pemegang Kartu wajib membayar') is left alone.
+        + _HONORIFIC + rf"(?P<v>{_CAP_NAME})", re.I),
+        0.7, "v", _not_product_word),
+    # Card statements head each card's transactions with the holder's name on
+    # the line above the masked card number ('BUDI SANTOSO\n411111******1111').
+    ("PERSON", re.compile(
+        # A card-brand word may lead the line ('x-Card BUDI SANTOSO').
+        rf"(?m)^[ \t]*(?:\S*(?i:card)\S*[ \t]+)?(?P<v>{_CAP_NAME})[ \t]*\n"
+        rf"[ \t]*\d{{4,6}}[ \t-]?\d{{0,2}}[*xX•]{{2,}}"),
+        0.7, "v", _not_product_word),
     ("PERSON", re.compile(
         r"\b(?:Bpk|Bapak|Ibu|Sdr|Sdri)\.?[ \t]+(?P<v>[A-Z][a-z]+(?:[ \t]+[A-Z][a-z]+){0,3})"),
         0.6, "v", None),
