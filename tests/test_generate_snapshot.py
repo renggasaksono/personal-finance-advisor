@@ -156,3 +156,43 @@ def test_card_payment_without_debt_row_nets_to_zero(seeded_conn):
     commit_transactions(c, [("2026-08-20", 1_100_000, "transfer", None,
                              "PEMBAYARAN KARTU KREDIT BCA", 1, None, "sheet", None)])
     assert gs.build_snapshot(c, "2026-08")["net_worth"] == SEED_START - SEED_EXPENSE
+
+
+def test_own_name_transfers_move_the_bank_balance(seeded_conn):
+    """Money sent to (or back from) an own-name account that is not imported
+    really leaves (or reaches) the bank; a time deposit stays in net worth."""
+    c = seeded_conn
+    c.execute("INSERT OR REPLACE INTO family_profile (key, value) "
+              "VALUES ('owner_names', 'Budi Santoso')")
+    commit_transactions(c, [
+        ("2026-08-20", 1_000_000, "transfer", None,
+         "BI-FAST DB / TRANSFER KE 008 BUDI SANTOSO M-BCA", 1, None, "sheet", None),
+        ("2026-08-21", 300_000, "transfer", None,
+         "BI-FAST CR / TRANSFER DR 008 BUDI SANTOSO", 1, None, "sheet", None),
+        ("2026-08-22", 5_000_000, "transfer", None,
+         "DB OTOMATIS / BUKA E-DEPOSITO NO REK:[ACCT]", 1, None, "statement", None),
+    ])
+    s = gs.build_snapshot(c, "2026-08")
+    assert s["net_worth"] == SEED_START - SEED_EXPENSE - 1_000_000 + 300_000
+    assert s["total_expense"] == SEED_EXPENSE
+
+
+def test_own_name_transfers_ignored_without_owner_names(seeded_conn):
+    c = seeded_conn
+    commit_transactions(c, [("2026-08-20", 1_000_000, "transfer", None,
+                             "BI-FAST DB / TRANSFER KE 008 BUDI SANTOSO", 1, None,
+                             "sheet", None)])
+    assert gs.build_snapshot(c, "2026-08")["net_worth"] == SEED_START - SEED_EXPENSE
+
+
+def test_time_deposit_interest_counts_once_it_comes_back(seeded_conn):
+    c = seeded_conn
+    before = {m: gs.account_balances(c, m)[1] for m in ("2026-07", "2026-08")}
+    commit_transactions(c, [
+        ("2026-07-01", 5_000_000, "transfer", None,
+         "DB OTOMATIS / BUKA E-DEPOSITO NO REK:[ACCT]", 1, None, "statement", None),
+        ("2026-08-01", 5_020_000, "transfer", None,
+         "KR OTOMATIS / CAIR E-DEPOSITO NO REK:[ACCT]", 1, None, "statement", None),
+    ])
+    assert gs.account_balances(c, "2026-07")[1] == before["2026-07"]   # still open
+    assert gs.account_balances(c, "2026-08")[1] == before["2026-08"] + 20_000

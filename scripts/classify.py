@@ -62,6 +62,10 @@ def is_rental_payout(line: str) -> bool:
     return bool(_RENTAL_PAYOUT_RE.search(line) and _INCOMING_RE.search(line))
 
 
+# Opening or cashing a time deposit ('DB OTOMATIS / BUKA E-DEPOSITO',
+# 'KR OTOMATIS / CAIR E-DEPOSITO'): savings moving between your own accounts.
+_DEPOSIT_RE = re.compile(r"\bE-?DEPOSITO\b", re.I)
+
 # A line that moves money by bank transfer (needed before an owner-name match
 # counts: a QR payment to a shop that shares your name is still spending).
 _TRANSFER_WORD_RE = re.compile(r"\b(?:transfer|trsf|trf|bi-fast|switching)\b", re.I)
@@ -118,6 +122,28 @@ def is_card_payment(line: str) -> bool:
         _CARD_MENTION_RE.search(line) and not _FEE_RE.search(line)))
 
 
+def is_deposit(line: str) -> bool:
+    """Opening or cashing a time deposit (E-DEPOSITO)."""
+    return bool(_DEPOSIT_RE.search(line))
+
+
+def is_owner_transfer(line: str, ctx: Context) -> bool:
+    """A bank transfer to or from an account in your own name (not its fee)."""
+    return bool(ctx.owner_names and _TRANSFER_WORD_RE.search(line)
+                and ctx.mentions_owner(line) and not _FEE_RE.search(line))
+
+
+# The bank's own debit/credit marker, first one on the line ('BI-FAST DB',
+# 'SWITCHING CR / DR 008 ...').
+_BANK_MARKER_RE = re.compile(r"\b(DB|CR|KR)\b")
+
+
+def bank_direction(line: str) -> int:
+    """+1 for money in, -1 for money out, 0 if the line carries no marker."""
+    m = _BANK_MARKER_RE.search(line)
+    return 0 if not m else (-1 if m.group(1) == "DB" else 1)
+
+
 def is_transfer(line: str, source_type: str | None = None,
                 ctx: Context | None = None) -> bool:
     """True when the line moves money between the household's own accounts."""
@@ -136,12 +162,11 @@ def is_transfer(line: str, source_type: str | None = None,
             return True
     if ctx.tracks_rental and source_type != "cc" and is_rental_payout(line):
         return True                      # income already counted from the statement
+    if source_type != "cc" and is_deposit(line):
+        return True                      # savings parked in / back from a time deposit
     # Own-name transfer, but not its fee ('BI-FAST DB / BIAYA TXN KE 008 <owner>'):
     # the fee is money really paid to the bank.
-    if (ctx.owner_names and _TRANSFER_WORD_RE.search(line)
-            and ctx.mentions_owner(line) and not _FEE_RE.search(line)):
-        return True
-    return False
+    return is_owner_transfer(line, ctx)
 
 
 def classify_direction(line: str, source_type: str | None = None,

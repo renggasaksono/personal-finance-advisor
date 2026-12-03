@@ -128,21 +128,22 @@ def is_encrypted(path: Path) -> bool:
         return False
 
 
-def _check_password(path: Path, password: str | None) -> None:
-    """Raise NeedPassword unless the PDF opens with `password`."""
+def _check_password(path: Path, password: str | None) -> str:
+    """The password that opens `path` ('' when it needs none), else raise
+    NeedPassword. Many bank PDFs are encrypted only with an owner password
+    (printing/copy limits) and open with an empty user password; that is
+    tried whenever the given password fails."""
     from pypdf import PdfReader
     reader = PdfReader(str(path))
     if not reader.is_encrypted:
-        return
-    if not password:
-        raise NeedPassword()
-    try:
-        if reader.decrypt(password) == 0:   # 0 == wrong password
-            raise NeedPassword()
-    except NeedPassword:
-        raise
-    except Exception as e:
-        raise NeedPassword() from e
+        return ""
+    for pw in dict.fromkeys(p for p in (password, "") if p is not None):
+        try:
+            if reader.decrypt(pw) != 0:     # 0 == wrong password
+                return pw
+        except Exception:
+            continue
+    raise NeedPassword()
 
 
 def extract_text_pdfplumber(path: Path, password: str | None = None) -> str:
@@ -177,7 +178,7 @@ def ocr_pdf(path: Path, password: str | None = None, lang: str = "ind+eng") -> s
 def extract_text(path: Path, password: str | None = None) -> tuple[str, str]:
     """Return (text, method). Raises NeedPassword if the PDF is locked and the
     password is missing/wrong. Falls back to OCR when there is no text layer."""
-    _check_password(path, password)
+    password = _check_password(path, password)
     text = extract_text_pdfplumber(path, password)
     if len(text.strip()) >= 40:
         return text, "text"
@@ -359,6 +360,7 @@ def ingest(paths: list[Path], db_path: Path, account: str | None,
            password: str | None = None) -> int:
     conn = connect(db_path)
     total_inserted = 0
+    failed: list[str] = []      # statements a STRICT parser refused
     # Password precedence: explicit arg -> env (.env) -> interactive prompt.
     from dropbox_sync import load_env
     load_env()
@@ -419,6 +421,12 @@ def ingest(paths: list[Path], db_path: Path, account: str | None,
                       + ("reconcile with the statement" if check["ok"] else
                          "DO NOT reconcile: previous balance + charges - "
                          "credits != statement balance. Check before importing."))
+                for problem in check.get("problems", []):
+                    print(f"    ! {problem}")
+                if not check["ok"] and getattr(bank, "STRICT", False):
+                    print("  ! not imported: fix the parser or the file first.")
+                    failed.append(path.name)
+                    continue
             else:
                 parsed = parse_statement_local(text, source_type, ctx)
             if not parsed:
@@ -451,10 +459,6 @@ def ingest(paths: list[Path], db_path: Path, account: str | None,
             if transfers:
                 print(f"  {transfers} transfer(s) (card payments / top-ups) — "
                       "excluded from income and spending")
-            transfers = sum(1 for p in parsed if p["direction"] == "transfer")
-            if transfers:
-                print(f"  {transfers} transfer(s) (card payments / top-ups) — "
-                      "excluded from income and spending")
 
             if dry_run:
                 for p in parsed[:8]:
@@ -481,6 +485,9 @@ def ingest(paths: list[Path], db_path: Path, account: str | None,
 
         if dry_run:
             print("\n[dry-run] No rows written.")
+        if failed:
+            raise SystemExit(f"{len(failed)} statement(s) did not reconcile "
+                             f"and were not imported: {', '.join(failed)}")
         return total_inserted
     finally:
         conn.close()
