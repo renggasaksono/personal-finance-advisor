@@ -125,6 +125,7 @@ python scripts/dropbox_sync.py pull --folder /Finance/Inbox --account "BCA Check
 | `ingest_sheet.py` | CSV/XLSX → `transactions` (pandas, IDR/date parsing) |
 | `ingest_receipt.py` | Receipt photos → `transactions` via pluggable OCR (`ocr_engines.py`) |
 | `ingest_pdf.py` | PDF statements → `transactions` (text/OCR, local parser + opt-in `--ai`) |
+| `parsers/` | Bank-specific statement layouts tried before the generic parser (BCA credit card), with a totals check against the statement |
 | `pii.py` | Redact card/account/NPWP/phone/email/address from statement text |
 | `scrub.py` | Scrubbed **copies** of PDF/XLSX/CSV/DOCX/TXT for sharing (names, IDs, phones, cards, accounts, addresses) |
 | `categorize.py` | Merchant→category learning loop + backfill |
