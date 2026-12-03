@@ -196,3 +196,68 @@ def test_time_deposit_interest_counts_once_it_comes_back(seeded_conn):
     ])
     assert gs.account_balances(c, "2026-07")[1] == before["2026-07"]   # still open
     assert gs.account_balances(c, "2026-08")[1] == before["2026-08"] + 20_000
+
+
+# --- card credits reverse spending ------------------------------------------
+
+def _card(conn):
+    conn.execute("INSERT INTO accounts (id, name, type) VALUES (9, 'Test Card', 'credit')")
+    return 9
+
+
+def test_installment_conversion_is_not_counted_twice(seeded_conn):
+    """A purchase converted to installments: the conversion credit cancels the
+    purchase, so only the installments count as spending."""
+    card = _card(seeded_conn)
+    commit_transactions(seeded_conn, [
+        ("2026-08-05", 1_200_000, "expense", 8, "Toko Elektronik", card, None, "statement", None),
+        ("2026-08-08", 1_200_000, "income", None, "NEW RETAIL PAYMENT PLAN", card, None, "statement", None),
+        ("2026-08-08", 100_000, "expense", 8, "INSTALLMENT - 1/12", card, None, "statement", None),
+        ("2026-09-08", 100_000, "expense", 8, "INSTALLMENT - 2/12", card, None, "statement", None),
+    ])
+    aug = gs.build_snapshot(seeded_conn, "2026-08")
+    assert aug["category_totals"]["Entertainment"] == 350_000 + 100_000
+    assert aug["total_expense"] == SEED_EXPENSE + 100_000
+    assert aug["total_income"] == INCOME              # a card credit is never income
+    sep = gs.build_snapshot(seeded_conn, "2026-09")
+    assert sep["category_totals"] == {"Entertainment": 100_000}
+
+
+def test_credit_takes_category_of_reversed_purchase(seeded_conn):
+    card = _card(seeded_conn)
+    assert gs.category_totals(seeded_conn, "2026-08")["Transport"] == 45_000
+    commit_transactions(seeded_conn, [
+        # Purchase in July, refunded in August: the August refund lowers
+        # August Transport, the purchase's category, not '(uncategorized)'.
+        ("2026-07-30", 80_000, "expense", 6, "Taksi", card, None, "statement", None),
+        ("2026-08-02", 80_000, "income", None, "Taksi refund", card, None, "statement", None),
+        # No matching purchase: keeps its own category, else uncategorized.
+        ("2026-08-03", 5_000, "income", 2, "Cashback grocer", card, None, "statement", None),
+        ("2026-08-04", 7_000, "income", None, "Cashback", card, None, "statement", None),
+    ])
+    s = gs.build_snapshot(seeded_conn, "2026-08")
+    assert s["category_totals"]["Transport"] == 45_000 - 80_000
+    assert s["category_totals"]["Groceries"] == 850_000 - 5_000
+    assert s["category_totals"]["(uncategorized)"] == -7_000
+    assert s["total_expense"] == SEED_EXPENSE - 80_000 - 5_000 - 7_000
+
+
+def test_each_purchase_reverses_only_once(seeded_conn):
+    """Two same-amount credits for one purchase: the second one has no purchase
+    left to match, so it falls back to its own category."""
+    card = _card(seeded_conn)
+    commit_transactions(seeded_conn, [
+        ("2026-08-01", 300_000, "expense", 8, "Toko Online", card, None, "statement", None),
+        ("2026-08-03", 300_000, "income", None, "NEW RETAIL PAYMENT PLAN", card, None, "statement", None),
+        ("2026-08-04", 300_000, "income", 2, "Toko Online refund", card, None, "statement", None),
+    ])
+    cats = sorted(cat for _, _, cat in gs.card_credit_categories(seeded_conn).values())
+    assert cats == ["Entertainment", "Groceries"]
+
+
+def test_bank_income_is_not_a_spending_offset(seeded_conn):
+    commit_transactions(seeded_conn, [
+        ("2026-08-21", 350_000, "income", None, "Refund", 1, None, "sheet", None),
+    ])
+    assert gs.card_credit_categories(seeded_conn) == {}
+    assert gs.build_snapshot(seeded_conn, "2026-08")["total_expense"] == SEED_EXPENSE

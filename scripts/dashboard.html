@@ -221,6 +221,17 @@ const trim = x => (x >= 100 ? x.toFixed(0) : x >= 10 ? x.toFixed(1) : x.toFixed(
 const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const monthLabel = m => MONTHS[+m.slice(5, 7) - 1] + " " + m.slice(0, 4);
 const monthShort = m => MONTHS[+m.slice(5, 7) - 1] + " ’" + m.slice(2, 4);
+// Month labels need ~50px each. With many months, label every 2nd/3rd/... month on
+// calendar-aligned months (e.g. Jan, Apr, Jul, Oct), and never two labels closer than
+// `step` positions (the months on an axis can skip, e.g. a gap in the data).
+const labelStep = spacing => [1, 2, 3, 4, 6, 12].find(s => s * spacing >= 50) || 12;
+function labelledIndexes(labels, step) {
+  const keep = new Set(); let last = -Infinity;
+  labels.forEach((m, i) => {
+    if ((step === 1 || (+m.slice(5, 7) - 1) % step === 0) && i - last >= step) { keep.add(i); last = i; }
+  });
+  return keep;
+}
 const $ = s => document.querySelector(s);
 function nextMonth(m) { let y = +m.slice(0, 4), mo = +m.slice(5, 7) + 1; if (mo > 12) { mo = 1; y++; } return y + "-" + String(mo).padStart(2, "0"); }
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -297,7 +308,7 @@ function groupedBars(host, labels, series) {
   });
   const band = (W - m.l - m.r) / labels.length, gap = 2;
   const bw = Math.min(28, (band * 0.7 - gap * (series.length - 1)) / series.length);
-  const tip = tooltip(host);
+  const tip = tooltip(host), shown = labelledIndexes(labels, labelStep(band));
   labels.forEach((lab, i) => {
     const gx = m.l + band * i + (band - (bw * series.length + gap * (series.length - 1))) / 2;
     series.forEach((s, j) => {
@@ -305,7 +316,7 @@ function groupedBars(host, labels, series) {
       if (v > 0) el("path", { d: roundedBar(gx + j * (bw + gap), y(0), bw, y(0) - y(v), 4), fill: s.color }, svg);
       else if (v < 0) el("rect", { x: gx + j * (bw + gap), y: y(0), width: bw, height: y(v) - y(0), fill: s.color }, svg);
     });
-    el("text", { x: m.l + band * i + band / 2, y: H - 8, "text-anchor": "middle" }, svg).textContent = monthShort(lab);
+    if (shown.has(i)) el("text", { x: m.l + band * i + band / 2, y: H - 8, "text-anchor": "middle" }, svg).textContent = monthShort(lab);
     const hit = el("rect", { x: m.l + band * i, y: m.t, width: band, height: H - m.t - m.b,
       fill: "transparent", class: "hit", tabindex: 0 }, svg);
     const html = `<b>${monthLabel(lab)}</b>` + series.map(s =>
@@ -327,7 +338,8 @@ function lineChart(host, labels, values, color, name) {
     el("line", { x1: m.l, x2: W - m.r, y1: y(v), y2: y(v), stroke: css(v === 0 ? "--axis" : "--grid") }, svg);
     el("text", { x: m.l - 8, y: y(v) + 4, "text-anchor": "end" }, svg).textContent = short(v);
   });
-  labels.forEach((lab, i) => el("text", { x: x(i), y: H - 8, "text-anchor": "middle" }, svg).textContent = monthShort(lab));
+  const shown = labelledIndexes(labels, labelStep(labels.length > 1 ? (W - m.l - m.r) / (labels.length - 1) : W));
+  labels.forEach((lab, i) => { if (shown.has(i)) el("text", { x: x(i), y: H - 8, "text-anchor": "middle" }, svg).textContent = monthShort(lab); });
   // A gap in the months (no data in between) breaks the line instead of drawing a slope across it.
   el("path", { d: values.map((v, i) => (i && nextMonth(labels[i - 1]) === labels[i] ? "L" : "M") + x(i) + "," + y(v)).join(""), fill: "none",
     stroke: color, "stroke-width": 2, "stroke-linejoin": "round", "stroke-linecap": "round" }, svg);
