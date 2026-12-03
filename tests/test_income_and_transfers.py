@@ -106,11 +106,14 @@ def test_mark_transfer_fixes_previously_imported_payment(seeded_conn, card):
         _t("2026-08-28", 3_000_000, "expense", 1, "PEMBAYARAN KARTU KREDIT"),
         _t("2026-08-28", 3_000_000, "income", card, "PEMBAYARAN - TERIMA KASIH"),
     ])
-    before = gs.build_snapshot(seeded_conn, "2026-08")["total_expense"]
     ids = [r[0] for r in seeded_conn.execute(
         "SELECT id FROM transactions WHERE merchant LIKE 'PEMBAYARAN%'")]
     reconcile.cmd_mark_transfer(seeded_conn, ids)
-    assert gs.build_snapshot(seeded_conn, "2026-08")["total_expense"] == before - 3_000_000
+    assert {r[0] for r in seeded_conn.execute(
+        "SELECT type FROM transactions WHERE merchant LIKE 'PEMBAYARAN%'")} == {"transfer"}
+    # Neither side of the payment is spending (nor, on the card, a credit
+    # that offsets spending).
+    assert gs.build_snapshot(seeded_conn, "2026-08")["total_expense"] == SEED_EXPENSE
     with pytest.raises(SystemExit):
         reconcile.cmd_mark_transfer(seeded_conn, [99999])
 
