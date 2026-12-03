@@ -84,16 +84,71 @@ def monthly_income(conn: sqlite3.Connection, month: str) -> tuple[int, str]:
     return baseline_income(conn), "baseline"
 
 
+UNCATEGORIZED = "(uncategorized)"
+# How far back a card credit may reach for the purchase it reverses.
+CREDIT_MATCH_DAYS = 90
+
+
+def card_credit_categories(conn: sqlite3.Connection) -> dict[int, tuple[str, int, str]]:
+    """{credit transaction id: (date, amount, category name)} for every credit
+    on a liability account (refunds, cashback, installment conversions).
+
+    These credits reverse spending: a refund cancels a purchase, and an
+    installment conversion ('NEW RETAIL PAYMENT PLAN ...CR', 'Convert to IPP')
+    takes a purchase off the bill so that it is charged again month by month
+    as installments. Ignoring them would count that purchase twice.
+
+    Each credit is attributed to the category of the purchase it reverses: the
+    closest earlier charge on the same card for the same amount, within
+    CREDIT_MATCH_DAYS, each charge used once. A credit with no such charge
+    keeps its own category, else '(uncategorized)'.
+    """
+    liab = liability_account_ids(conn)
+    if not liab:
+        return {}
+    marks = ",".join("?" * len(liab))
+    credits = conn.execute(
+        "SELECT t.id, t.account_id, t.date, t.amount, c.name "
+        "FROM transactions t LEFT JOIN categories c ON t.category_id=c.id "
+        f"WHERE t.type='income' AND t.account_id IN ({marks}) "
+        "ORDER BY t.date, t.id", tuple(liab)).fetchall()
+    used: set[int] = set()
+    out = {}
+    for cid, aid, day, amount, own_cat in credits:
+        candidates = conn.execute(
+            "SELECT t.id, c.name FROM transactions t "
+            "LEFT JOIN categories c ON t.category_id=c.id "
+            "WHERE t.type='expense' AND t.account_id=? AND t.amount=? "
+            "AND t.date <= ? AND t.date >= date(?, ?) "
+            "ORDER BY t.date DESC, t.id DESC",
+            (aid, amount, day, day, f"-{CREDIT_MATCH_DAYS} days")).fetchall()
+        match = next(((eid, cat) for eid, cat in candidates if eid not in used), None)
+        if match:
+            used.add(match[0])
+            cat = match[1] or UNCATEGORIZED
+        else:
+            cat = own_cat or UNCATEGORIZED
+        out[cid] = (day, int(amount), cat)
+    return out
+
+
 def category_totals(conn: sqlite3.Connection, month: str) -> dict[str, int]:
-    """Expense totals per category name for the given month (YYYY-MM)."""
+    """Net spending per category name for the given month (YYYY-MM): expense
+    rows, less card credits posted that month (see card_credit_categories).
+    Categories that net to zero are dropped."""
     rows = conn.execute(
-        "SELECT COALESCE(c.name, '(uncategorized)') AS name, SUM(t.amount) "
+        f"SELECT COALESCE(c.name, '{UNCATEGORIZED}') AS name, SUM(t.amount) "
         "FROM transactions t LEFT JOIN categories c ON t.category_id=c.id "
         "WHERE t.type='expense' AND substr(t.date,1,7)=? "
-        "GROUP BY name ORDER BY SUM(t.amount) DESC",
+        "GROUP BY name",
         (month,),
     ).fetchall()
-    return {name: int(total) for name, total in rows}
+    totals = {name: int(total) for name, total in rows}
+    for day, amount, cat in card_credit_categories(conn).values():
+        if day[:7] == month:
+            totals[cat] = totals.get(cat, 0) - amount
+    return dict(sorted(((k, v) for k, v in totals.items() if v),
+                       key=lambda kv: kv[1], reverse=True))
 
 
 def budget_status(conn: sqlite3.Connection, month: str,
