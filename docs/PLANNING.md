@@ -47,18 +47,20 @@ categorization via lookup table, arithmetic, rollups). AI is used only for:
 
 ## Data Sources
 - Local files (CSV/XLSX sheets, receipt images, PDF statements) via `scripts/ingest.py`
+- Bank-specific PDF parsers in `scripts/parsers/` (BCA, Mandiri and Jenius credit cards), tried before the generic parser, each reconciling against the statement's own totals
+- Travelio (rental operator) owner statements and booking reports via `scripts/ingest_travelio.py`
 - Dropbox folder — via `dropbox` SDK (`scripts/dropbox_sync.py`, refresh-token auth) — **implemented**
 - Google Drive folder — planned, not yet built
 - Manual entry (CLI or simple form) for anything not photographed/exported
 
-Images/receipts/PDFs are **not retained** after parsing — processed in-memory or a temp file that is deleted, then discarded (Dropbox pulls download to a temp dir that is cleaned up). Source of truth for the original stays in Dropbox if ever needed for manual re-verification.
+The ingesters don't keep copies: files are processed in memory or in a temp file that is deleted (Dropbox pulls download to a temp dir that is cleaned up). Statements the user drops into `data/inbox/` are moved after import, by hand, to `data/archive/<source>/YYYY-MM.pdf`, a local, git-ignored archive kept so the DB can be rebuilt if it's lost (see `CLAUDE.md`).
 
 ---
 
 ## Database Schema (SQLite)
 
 ### Core cash flow
-- `accounts` — bank/cash/e-wallet/credit labels (not live-linked); `credit` = liability (card, paylater)
+- `accounts` — bank/cash/e-wallet/credit/other labels (not live-linked); `credit` = liability (card, paylater). A card with a same-named `debts` row is represented by that row in net worth; `other` is used for the rental operator account
 - `categories` — fixed / variable / irregular, with parent/child structure
 - `merchant_category_map` — learned merchant -> category mapping, built up over time
 - `transactions` — raw ledger (local only, never transmitted); carries `dedup_hash` + `external_ref` for deduplication and `source` ∈ manual/sheet/receipt/statement; `type` ∈ expense/income/transfer (transfer = own-account move: card bill payment, e-wallet top-up)
@@ -78,11 +80,17 @@ Images/receipts/PDFs are **not retained** after parsing — processed in-memory 
 
 ### Reporting & provenance
 - `snapshots` — monthly rollup (income + `income_basis` actual/baseline, expense, savings rate, category totals, goal progress). **This is the only table whose contents get sent to Claude for analysis** (via `export_analysis.py`).
-- `statements` — one row per ingested PDF/statement file, tracked by `file_hash` so re-importing the same file is a no-op (period, source_type, row_count).
+- `statements` — one row per ingested PDF/statement file (`source_type` cc / bank / ewallet / other / travelio-statement / travelio-booking), tracked by `file_hash` so re-importing the same file is a no-op (period, source_type, row_count).
+
+### Rental property (`scripts/rental.py`)
+- `properties` — one per rental unit, linked to its `assets` row and the operator account
+- `property_statements` / `property_statement_lines` — owner statement per property per month (rent, commission, deductions, net payout, paid date)
+- `property_bookings` — guest bookings (dates, amount, no-show)
+- `property_cost_links` / `property_cost_rules` — owner-paid costs (IPL, PBB, utilities) tagged to a property
 
 Net worth formula:
 ```
-net_worth = SUM(accounts.balance)
+net_worth = SUM(accounts.balance)      # excluding cards represented by a debts row
           + SUM(investment_valuations.market_value)
           + SUM(assets.current_est_value)
           - SUM(debts.current_balance)
@@ -118,13 +126,23 @@ Full schema with sample data lives in `docs/finance_db_schema.md`.
 7. ✅ Dropbox sync (`scripts/dropbox_sync.py`, `dropbox_auth.py`)
 8. ✅ PDF statement ingestion + dedup + reconcile (`scripts/ingest_pdf.py`,
    `ingest_core.py`, `reconcile.py`) and a unified entry point (`scripts/ingest.py`)
+9. ✅ Income/transfer classification (`scripts/classify.py`), liability accounts,
+   income basis (actual / baseline / baseline+rental)
+10. ✅ Document scrubber for sharing (`scripts/scrub.py`, Presidio + PyMuPDF, offline)
+11. ✅ Local read-only dashboard (`scripts/dashboard.py` + `dashboard.html`)
+12. ✅ Travelio rental import and per-property reports (`scripts/ingest_travelio.py`, `rental.py`)
+13. ✅ Bank-specific card parsers (`scripts/parsers/`: BCA, Mandiri, Jenius), card credits
+    offset against spending in snapshots
+14. 🚧 BCA Tahapan (savings) PDF e-statement parser (CSV import already works)
 
 ---
 
 ## Privacy Notes
 - Raw `transactions`, `family_profile`, `investments`, `assets`, `debts` never leave the local machine
 - Only `snapshots` (+ `goals` metadata) are shared externally, and only when analysis is requested
-- No images or PDFs retained after parsing (temp files are deleted; Dropbox originals stay in the user's account)
+- Ingesters keep no copies (temp files are deleted). Originals the user chooses to keep live only in the git-ignored `data/archive/`
+- `scrub.py` makes redacted copies of documents (`data/scrubbed/`) for anything that has to be shared
+- The repository is public: tests use synthetic data only
 - One deliberate, opt-in exception to "raw stays local": `ingest_pdf.py --ai` sends the **extracted statement text** (never the file) to Claude to structure hard layouts. The default PDF parser is fully local.
 - PII redaction (`scripts/pii.py`) runs before any `--ai` send — card/account numbers, NPWP, phone, and email are masked (IDR amounts preserved); card/account numbers are also stripped from stored descriptions. Names/addresses are best-effort only.
 - `.gitignore` excludes the actual SQLite DB file and any real personal data (incl. `data/*.md` exports) — only schema/scripts are versioned

@@ -16,5 +16,6 @@ venv/
 .DS_Store
 # Statements dropped in for import, and scrubbed copies (scripts/scrub.py)
 data/inbox/
+data/archive/
 data/scrubbed/
 data/**/*.pdf
