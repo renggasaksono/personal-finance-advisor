@@ -25,7 +25,8 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from classify import is_card_payment, is_rental_payout  # noqa: E402
+from classify import (bank_direction, is_card_payment, is_deposit,  # noqa: E402
+                      is_owner_transfer, is_rental_payout, load_context)
 from init_db import DEFAULT_DB, connect  # noqa: E402
 from rental import payouts_paid, rental_account_ids  # noqa: E402
 
@@ -197,8 +198,15 @@ def account_balances(conn: sqlite3.Connection, month: str = "9999-12") -> dict[i
     starting_balance + income - expense. Transfers between two ledger accounts
     net to zero, but a card-bill payment to a card represented by its debts row
     has no other side here: the money really leaves the paying account (and the
-    debt balance is maintained by hand).
+    debt balance is maintained by hand). Likewise a transfer to or from an
+    account in your own name that is not imported (owner_names): the money
+    really leaves or reaches the bank account, in the direction its DB/CR
+    marker says. A time deposit stays in the bank's balance (and net worth)
+    while it is open; once more has come back than went in, the difference
+    (the interest) is added.
     """
+    ctx = load_context(conn)
+    deposits: dict[int, list[int]] = {}      # account -> [out, back]
     # A card that also has a debts row (matched by name) is represented by that
     # row: otherwise its charges would count once as a negative account balance
     # AND again as the debt. A 'credit' account with no debts row stays in: its
@@ -225,6 +233,14 @@ def account_balances(conn: sqlite3.Connection, month: str = "9999-12") -> dict[i
         elif (typ == "transfer" and rental_accounts and aid not in rental_accounts
               and is_rental_payout(merchant or "")):
             balances[aid] += amount          # payout arrives from the operator account
+        elif (typ == "transfer" and aid not in credit_ids
+              and is_owner_transfer(merchant or "", ctx)):
+            balances[aid] += bank_direction(merchant or "") * amount
+        elif typ == "transfer" and aid not in credit_ids and is_deposit(merchant or ""):
+            d = deposits.setdefault(aid, [0, 0])
+            d[0 if bank_direction(merchant or "") < 0 else 1] += amount
+    for aid, (out, back) in deposits.items():
+        balances[aid] += max(0, back - out)
     # The operator account accrues each statement's figures; what it has paid
     # out leaves it (only unpaid statements remain as money owed to you).
     for aid, paid in payouts_paid(conn, month).items():

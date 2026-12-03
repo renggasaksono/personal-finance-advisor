@@ -84,3 +84,23 @@ def test_seed_without_card_or_owner(seeded_conn):
 def test_is_card_payment(line, expected):
     from classify import is_card_payment
     assert is_card_payment(line) is expected
+
+
+@pytest.mark.parametrize("line, expected", [
+    ("DB OTOMATIS / BUKA E-DEPOSITO NO REK:[ACCT] WS00001", "transfer"),
+    ("KR OTOMATIS / CAIR E-DEPOSITO NO REK:[ACCT] WS00001", "transfer"),
+])
+def test_time_deposit_is_transfer(line, expected):
+    assert classify_direction(line, "bank", Context()) == expected
+
+
+@pytest.mark.parametrize("line, sign", [
+    ("BI-FAST DB / TRANSFER KE 008 BUDI SANTOSO M-BCA", -1),
+    ("BI-FAST CR / TRANSFER DR 008 BUDI SANTOSO", 1),
+    ("SWITCHING CR / DR 008 BUDI SANTOSO /PLAZA", 1),
+    ("KR OTOMATIS / NTRF@[ACCT]", 1),
+    ("BIAYA ADM", 0),
+])
+def test_bank_direction(line, sign):
+    from classify import bank_direction
+    assert bank_direction(line) == sign
