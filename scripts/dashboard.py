@@ -24,6 +24,7 @@ from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import generate_snapshot as gs  # noqa: E402
+import rental  # noqa: E402
 from init_db import DEFAULT_DB  # noqa: E402
 
 PAGE = Path(__file__).resolve().parent / "dashboard.html"
@@ -77,6 +78,11 @@ def meta(conn: sqlite3.Connection) -> dict:
             "assets_total": assets, "baseline_income": gs.baseline_income(conn)}
 
 
+def properties(conn: sqlite3.Connection) -> dict:
+    """Per-property monthly results (rental.py). Local view only."""
+    return {"properties": rental.property_report(conn)}
+
+
 def transactions(conn: sqlite3.Connection, params: dict[str, str]) -> dict:
     where, args = [], []
     if params.get("month"):
@@ -114,6 +120,7 @@ def make_handler(conn: sqlite3.Connection, port: int):
         "/api/overview": lambda q: overview(conn),
         "/api/meta": lambda q: meta(conn),
         "/api/transactions": lambda q: transactions(conn, q),
+        "/api/properties": lambda q: properties(conn),
     }
 
     class Handler(BaseHTTPRequestHandler):

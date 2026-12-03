@@ -8,6 +8,8 @@ Adds the statement-ingestion + dedup features to a DB created before them:
     rebuild — SQLite can't alter a CHECK in place)
   - the statements table
   - backfills dedup_hash for existing rows
+And the rental-property tables (properties, property_statements, ...: see
+rental.py), created by create_schema.
 And the liability / income-basis changes:
   - 'credit' added to the accounts.type CHECK (table rebuild)
   - snapshots.income_basis column

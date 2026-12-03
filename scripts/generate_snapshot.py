@@ -25,8 +25,9 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from classify import is_card_payment  # noqa: E402
+from classify import is_card_payment, is_rental_payout  # noqa: E402
 from init_db import DEFAULT_DB, connect  # noqa: E402
+from rental import payouts_paid, rental_account_ids  # noqa: E402
 
 
 def liability_account_ids(conn: sqlite3.Connection) -> set[int]:
@@ -60,17 +61,26 @@ def monthly_income(conn: sqlite3.Connection, month: str) -> tuple[int, str]:
     accounts, card bill payments, e-wallet top-ups) are never income. When no
     income was recorded at all — e.g. only card statements have been imported
     so far — falls back to the family_profile figure ('baseline').
+
+    Rental income (income rows on a rental operator account, from owner
+    statements) is not part of the baseline: a month with only rental income
+    recorded is baseline + rental ('baseline+rental').
     """
     liabilities = liability_account_ids(conn)
-    actual = 0
+    rental_accounts = rental_account_ids(conn)
+    actual = rental = 0
     for aid, amount in conn.execute(
         "SELECT account_id, amount FROM transactions "
         "WHERE type='income' AND substr(date,1,7)=?", (month,)
     ):
-        if aid not in liabilities:
+        if aid in rental_accounts:
+            rental += amount
+        elif aid not in liabilities:
             actual += amount
     if actual:
-        return int(actual), "actual"
+        return int(actual + rental), "actual"
+    if rental:
+        return baseline_income(conn) + int(rental), "baseline+rental"
     return baseline_income(conn), "baseline"
 
 
@@ -142,6 +152,7 @@ def account_balances(conn: sqlite3.Connection, month: str = "9999-12") -> dict[i
     accounts = conn.execute("SELECT id, name, type, starting_balance FROM accounts").fetchall()
     excluded = {aid for aid, name, _, _ in accounts if name.strip().lower() in debt_names}
     credit_ids = {aid for aid, _, typ, _ in accounts if typ == "credit"}
+    rental_accounts = rental_account_ids(conn)
     balances = {aid: sb for aid, _, _, sb in accounts if aid not in excluded}
     for aid, typ, amount, merchant in conn.execute(
         "SELECT account_id, type, amount, merchant FROM transactions "
@@ -156,6 +167,14 @@ def account_balances(conn: sqlite3.Connection, month: str = "9999-12") -> dict[i
         elif (typ == "transfer" and excluded and aid not in credit_ids
               and is_card_payment(merchant or "")):
             balances[aid] -= amount
+        elif (typ == "transfer" and rental_accounts and aid not in rental_accounts
+              and is_rental_payout(merchant or "")):
+            balances[aid] += amount          # payout arrives from the operator account
+    # The operator account accrues each statement's figures; what it has paid
+    # out leaves it (only unpaid statements remain as money owed to you).
+    for aid, paid in payouts_paid(conn, month).items():
+        if aid in balances:
+            balances[aid] -= paid
     return balances
 
 
@@ -242,8 +261,17 @@ def upsert_snapshot(conn: sqlite3.Connection, snap: dict) -> None:
 
 
 def months_with_data(conn: sqlite3.Connection) -> list[str]:
+    """Months with household transactions. Rows on a rental operator account
+    alone don't make a month (owner statements go back years before your bank
+    data; those months would show only rental figures)."""
+    rental = rental_account_ids(conn)
+    if not rental:
+        return [r[0] for r in conn.execute(
+            "SELECT DISTINCT substr(date,1,7) AS m FROM transactions ORDER BY m")]
+    marks = ",".join("?" * len(rental))
     return [r[0] for r in conn.execute(
-        "SELECT DISTINCT substr(date,1,7) AS m FROM transactions ORDER BY m")]
+        "SELECT DISTINCT substr(date,1,7) AS m FROM transactions "
+        f"WHERE account_id IS NULL OR account_id NOT IN ({marks}) ORDER BY m", sorted(rental))]
 
 
 def main() -> None:

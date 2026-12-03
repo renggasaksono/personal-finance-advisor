@@ -71,6 +71,13 @@ python scripts/reconcile.py --cross-only
 python scripts/reconcile.py --drop 42        # remove one reviewed row by id
 python scripts/reconcile.py --mark-transfer 42 57   # re-type own-account moves
 
+# 2c. Rental apartments managed by Travelio (see "Rental property" below)
+python scripts/ingest_travelio.py data/inbox/travelio/            # dry run: parse + check totals
+python scripts/ingest_travelio.py data/inbox/travelio/ --commit
+python scripts/setup.py asset set "Apartment A" --value 650jt --acquired 500jt   # for yield
+python scripts/rental.py rule add "IPL APARTEMEN A" --property "Apartment A" --kind ipl
+python scripts/rental.py report
+
 # 3. Categorize unknown merchants (learning loop feeds future ingests)
 python scripts/categorize.py list
 python scripts/categorize.py set "Warung Tegal" "Household"
@@ -95,6 +102,9 @@ python scripts/dashboard.py          # opens http://127.0.0.1:8765 ; Ctrl+C to s
 - **Transactions:** filter by month, account, type and category (including
   uncategorized), search descriptions, with totals.
 - **Accounts & goals:** balances per account, debts, goals.
+- **Property:** per rental apartment: rent, Travelio fee, deductions,
+  reimbursements, payout, your own costs, net income, nights and occupancy per
+  month; 12-month net income and net yield on the asset's value.
 
 It stays on this machine: the server listens on `127.0.0.1` only, opens the
 database read-only, rejects requests that don't come from a local address,
@@ -119,7 +129,7 @@ python scripts/dropbox_sync.py pull --folder /Finance/Inbox --account "BCA Check
 |--------|---------|
 | `init_db.py` | Create the SQLite schema; `--seed` loads sample data |
 | `migrate.py` | Upgrade an existing DB to the current schema; `--credit NAME` marks a card account |
-| `setup.py` | Add/change/list accounts, debts, goals + contributions, budgets, categories, profile |
+| `setup.py` | Add/change/list accounts, debts, assets, goals + contributions, budgets, categories, profile |
 | `ingest.py` | **Unified entry point** — auto-routes any file/folder by type |
 | `ingest_core.py` | Shared dedup + insert (one place all ingesters write through) |
 | `ingest_sheet.py` | CSV/XLSX → `transactions` (pandas, IDR/date parsing) |
@@ -129,7 +139,9 @@ python scripts/dropbox_sync.py pull --folder /Finance/Inbox --account "BCA Check
 | `scrub.py` | Scrubbed **copies** of PDF/XLSX/CSV/DOCX/TXT for sharing (names, IDs, phones, cards, accounts, addresses) |
 | `categorize.py` | Merchant→category learning loop + backfill |
 | `reconcile.py` | Report/remove fuzzy cross-source duplicate transactions |
-| `dashboard.py` | Local read-only web dashboard: overview charts, filterable transactions, accounts, debts, goals |
+| `ingest_travelio.py` | Travelio owner statements + booking reports (PDF) → per-apartment tables and the `Travelio` ledger account |
+| `rental.py` | Rental properties: own-cost tags/rules, payout reconciliation, per-property monthly report |
+| `dashboard.py` | Local read-only web dashboard: overview charts, filterable transactions, accounts, debts, goals, rental property |
 | `generate_snapshot.py` | Monthly rollup → `snapshots` (income/expense/net worth/goals) |
 | `export_analysis.py` | Snapshots → paste-ready, Indonesia-localized Claude prompt |
 | `dropbox_sync.py` | Pull sheets/receipts/PDFs from a Dropbox folder into the pipeline |
@@ -156,6 +168,51 @@ as spending on top of the card charges it pays for. Rows imported before this
 change can be fixed with `reconcile.py --mark-transfer ID ...` (the plain
 `reconcile.py` listing shows the bank/card payment pair: same amount, close
 dates). Then re-run `generate_snapshot.py --all`.
+
+## Rental property (Travelio)
+`ingest_travelio.py` reads the PDFs from the Travelio partner portal:
+- **monthly statement** (AP Detail): rent per booking, Travelio's commission
+  (*Komisi / Biaya Jasa*) and the VAT on it, reimbursements (IPL/SF, water and
+  electricity, internet that Travelio passes back), deductions (*Hutang*:
+  insurance, work orders), *Jumlah Transfer* and the *Paid* date. Each file is
+  checked against its own printed totals before anything is stored.
+- **monthly booking report:** check-in/out per booking → nights and occupancy
+  (only for months a booking report covers).
+- **bill statement** (utility meter readings): skipped. It names the guest, and
+  its amounts already show up on the statement as reimbursement lines.
+
+Each apartment becomes an **asset** (named after the listing; rename it with
+`setup.py asset set NAME --rename ...`) plus a row in `properties`. Unit
+numbers, bank details, guest names and free-text descriptions are not stored.
+A re-downloaded month replaces the earlier copy, but a paid copy is never
+replaced by an unpaid one.
+
+**Counted once:** each statement is posted to a `Travelio` account as rent
+(before commission) and reimbursements (income, category *Rental Income*) and
+commission + VAT, insurance, maintenance (expenses), so the month nets to
+the transfer amount. The payout that later arrives in your bank (`BI-FAST CR
+... HORIZON INTERNUSA`, Travelio's company) is then a **transfer** from
+`Travelio` to the bank, never income again. Bank imports do this
+automatically once a property exists, and `ingest_travelio.py` re-types
+payouts already imported (`rental.py reconcile` does the same on demand, and
+reports any payout with no matching statement). Account balances follow the
+money: `Travelio` keeps only payouts not yet paid.
+
+The `25jt` profile baseline is salary only: a month with no salary rows but a
+rental statement is `baseline+rental`. Months that only have Travelio rows
+(statements go back years before your bank data) get no snapshot.
+
+**Your own costs** (IPL, PBB, utilities, repairs) stay ordinary bank or card
+expenses. Link them to an apartment with `rental.py tag ID --property NAME
+--kind ipl|pbb|utilities|maintenance|insurance|other`, or save a rule
+(`rental.py rule add TEXT ...`) that runs after each Travelio import. A mortgage
+is a debt linked to the asset (`setup.py debt set "KPA ..." --asset NAME`); its
+monthly payment shows as cash flow after debt service. Net yield = last 12
+months' net income (payout − own costs) / the asset's current value.
+
+Snapshots stay aggregate: rental income is part of total income, and the
+Travelio fee/insurance/maintenance appear as category totals. No apartment
+names, units or bookings leave the machine.
 
 ## Deduplication
 Every ingested row gets a content hash (`dedup_hash`), so re-importing a sheet
