@@ -8,9 +8,9 @@ Each module exposes:
 """
 from __future__ import annotations
 
-from . import bca_cc
+from . import bca_cc, mandiri_cc
 
-PARSERS = (bca_cc,)
+PARSERS = (bca_cc, mandiri_cc)
 
 
 def find_parser(text: str):
