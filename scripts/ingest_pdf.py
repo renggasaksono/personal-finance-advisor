@@ -39,6 +39,7 @@ from pii import redact as redact_text, redact_field    # noqa: E402
 # Re-exported: callers and tests use ingest_pdf.classify_direction / DIRECTIONS.
 from classify import (DIRECTIONS, Context, classify_direction,  # noqa: E402,F401
                       is_transfer, load_context)
+from parsers import find_parser                       # noqa: E402
 
 AI_MODEL_DEFAULT = os.getenv("PFA_AI_MODEL", "claude-opus-5")
 SOURCE_TYPES = ("cc", "ewallet", "bank", "other")
@@ -411,6 +412,13 @@ def ingest(paths: list[Path], db_path: Path, account: str | None,
                 for p in parsed:
                     if is_transfer(p["description"] or "", source_type, ctx):
                         p["direction"] = "transfer"
+            elif bank := find_parser(text):
+                parsed = bank.parse(text, source_type, ctx)
+                check = bank.reconcile(text, parsed)
+                print(f"  [{bank.NAME}] totals "
+                      + ("reconcile with the statement" if check["ok"] else
+                         "DO NOT reconcile: previous balance + charges - "
+                         "credits != statement balance. Check before importing."))
             else:
                 parsed = parse_statement_local(text, source_type, ctx)
             if not parsed:
