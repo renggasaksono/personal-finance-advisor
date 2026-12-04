@@ -122,6 +122,15 @@ def is_card_payment(line: str) -> bool:
         _CARD_MENTION_RE.search(line) and not _FEE_RE.search(line)))
 
 
+def is_wallet_topup(line: str, ctx: "Context | None" = None) -> bool:
+    """An e-wallet top-up line. With a Context, the wallet must be one the
+    household tracks (a bank line naming it); without one, any top-up word
+    (the wallet's own statement: 'GoPay top up')."""
+    if not _TOPUP_RE.search(line):
+        return False
+    return ctx.tracks_wallet(line) if ctx is not None else True
+
+
 def is_deposit(line: str) -> bool:
     """Opening or cashing a time deposit (E-DEPOSITO)."""
     return bool(_DEPOSIT_RE.search(line))

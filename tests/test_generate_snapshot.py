@@ -141,7 +141,9 @@ def test_other_transfers_still_net_to_zero(seeded_conn):
     c = seeded_conn
     _card_as_debt(c)
     commit_transactions(c, [
+        # A top-up leaves the bank and arrives in the wallet: no change overall.
         ("2026-08-20", 500_000, "transfer", None, "TOPUP GOPAY", 1, None, "sheet", None),
+        ("2026-08-20", 500_000, "transfer", None, "GoPay top up", 3, None, "sheet", None),
         ("2026-08-21", 9_000, "transfer", None, "BIAYA KARTU KREDIT", 1, None, "sheet", None),
     ])
     assert gs.build_snapshot(c, "2026-08")["net_worth"] == \

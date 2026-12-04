@@ -20,13 +20,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sqlite3
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from classify import (bank_direction, is_card_payment, is_deposit,  # noqa: E402
-                      is_owner_transfer, is_rental_payout, load_context)
+                      is_owner_transfer, is_rental_payout, is_wallet_topup,
+                      load_context)
 from init_db import DEFAULT_DB, connect  # noqa: E402
 from rental import payouts_paid, rental_account_ids  # noqa: E402
 
@@ -38,6 +40,30 @@ def liability_account_ids(conn: sqlite3.Connection) -> set[int]:
     return {aid for aid, name, typ in
             conn.execute("SELECT id, name, type FROM accounts")
             if typ == "credit" or name.strip().lower() in debt_names}
+
+
+# E-wallet money-in that gives back spending rather than earning anything.
+_WALLET_CREDIT_RE = re.compile(r"\b(?:cashback|refund|reversal|pengembalian)\b", re.I)
+
+
+def spending_credit_rows(conn: sqlite3.Connection) -> list[tuple]:
+    """(id, account_id, date, amount, own category) of income rows that give
+    spending back rather than being household income: every credit on a
+    liability account (refunds, cashback, installment conversions) and
+    cashback or refunds on an e-wallet. Ordered by date."""
+    liab = liability_account_ids(conn)
+    wallets = {aid for (aid,) in conn.execute(
+        "SELECT id FROM accounts WHERE type='ewallet'")}
+    if not liab and not wallets:
+        return []
+    marks = ",".join("?" * len(liab | wallets))
+    rows = conn.execute(
+        "SELECT t.id, t.account_id, t.date, t.amount, c.name, t.merchant "
+        "FROM transactions t LEFT JOIN categories c ON t.category_id=c.id "
+        f"WHERE t.type='income' AND t.account_id IN ({marks}) "
+        "ORDER BY t.date, t.id", tuple(liab | wallets)).fetchall()
+    return [r[:5] for r in rows
+            if r[1] in liab or _WALLET_CREDIT_RE.search(r[5] or "")]
 
 
 def baseline_income(conn: sqlite3.Connection) -> int:
@@ -65,18 +91,19 @@ def monthly_income(conn: sqlite3.Connection, month: str) -> tuple[int, str]:
 
     Rental income (income rows on a rental operator account, from owner
     statements) is not part of the baseline: a month with only rental income
-    recorded is baseline + rental ('baseline+rental').
+    recorded is baseline + rental ('baseline+rental'). E-wallet cashback and
+    refunds are skipped like card credits (see spending_credit_rows).
     """
-    liabilities = liability_account_ids(conn)
+    credits = {r[0] for r in spending_credit_rows(conn) if r[2][:7] == month}
     rental_accounts = rental_account_ids(conn)
     actual = rental = 0
-    for aid, amount in conn.execute(
-        "SELECT account_id, amount FROM transactions "
+    for tid, aid, amount in conn.execute(
+        "SELECT id, account_id, amount FROM transactions "
         "WHERE type='income' AND substr(date,1,7)=?", (month,)
     ):
         if aid in rental_accounts:
             rental += amount
-        elif aid not in liabilities:
+        elif tid not in credits:
             actual += amount
     if actual:
         return int(actual + rental), "actual"
@@ -92,7 +119,8 @@ CREDIT_MATCH_DAYS = 90
 
 def card_credit_categories(conn: sqlite3.Connection) -> dict[int, tuple[str, int, str]]:
     """{credit transaction id: (date, amount, category name)} for every credit
-    on a liability account (refunds, cashback, installment conversions).
+    on a liability account (refunds, cashback, installment conversions), and
+    for cashback or refunds on an e-wallet (see spending_credit_rows).
 
     These credits reverse spending: a refund cancels a purchase, and an
     installment conversion ('NEW RETAIL PAYMENT PLAN ...CR', 'Convert to IPP')
@@ -104,15 +132,7 @@ def card_credit_categories(conn: sqlite3.Connection) -> dict[int, tuple[str, int
     CREDIT_MATCH_DAYS, each charge used once. A credit with no such charge
     keeps its own category, else '(uncategorized)'.
     """
-    liab = liability_account_ids(conn)
-    if not liab:
-        return {}
-    marks = ",".join("?" * len(liab))
-    credits = conn.execute(
-        "SELECT t.id, t.account_id, t.date, t.amount, c.name "
-        "FROM transactions t LEFT JOIN categories c ON t.category_id=c.id "
-        f"WHERE t.type='income' AND t.account_id IN ({marks}) "
-        "ORDER BY t.date, t.id", tuple(liab)).fetchall()
+    credits = spending_credit_rows(conn)
     used: set[int] = set()
     out = {}
     for cid, aid, day, amount, own_cat in credits:
@@ -198,7 +218,8 @@ def account_balances(conn: sqlite3.Connection, month: str = "9999-12") -> dict[i
     starting_balance + income - expense. Transfers between two ledger accounts
     net to zero, but a card-bill payment to a card represented by its debts row
     has no other side here: the money really leaves the paying account (and the
-    debt balance is maintained by hand). Likewise a transfer to or from an
+    debt balance is maintained by hand). An e-wallet top-up moves money from
+    the bank to the wallet: each side is applied to its own account. Likewise a transfer to or from an
     account in your own name that is not imported (owner_names): the money
     really leaves or reaches the bank account, in the direction its DB/CR
     marker says. A time deposit stays in the bank's balance (and net worth)
@@ -215,6 +236,7 @@ def account_balances(conn: sqlite3.Connection, month: str = "9999-12") -> dict[i
     accounts = conn.execute("SELECT id, name, type, starting_balance FROM accounts").fetchall()
     excluded = {aid for aid, name, _, _ in accounts if name.strip().lower() in debt_names}
     credit_ids = {aid for aid, _, typ, _ in accounts if typ == "credit"}
+    wallet_ids = {aid for aid, _, typ, _ in accounts if typ == "ewallet"}
     rental_accounts = rental_account_ids(conn)
     balances = {aid: sb for aid, _, _, sb in accounts if aid not in excluded}
     for aid, typ, amount, merchant in conn.execute(
@@ -230,6 +252,11 @@ def account_balances(conn: sqlite3.Connection, month: str = "9999-12") -> dict[i
         elif (typ == "transfer" and excluded and aid not in credit_ids
               and is_card_payment(merchant or "")):
             balances[aid] -= amount
+        elif typ == "transfer" and aid in wallet_ids and is_wallet_topup(merchant or ""):
+            balances[aid] += amount          # top-up arriving in the wallet
+        elif (typ == "transfer" and aid not in wallet_ids and aid not in credit_ids
+              and is_wallet_topup(merchant or "", ctx)):
+            balances[aid] -= amount          # the bank side of that top-up
         elif (typ == "transfer" and rental_accounts and aid not in rental_accounts
               and is_rental_payout(merchant or "")):
             balances[aid] += amount          # payout arrives from the operator account
