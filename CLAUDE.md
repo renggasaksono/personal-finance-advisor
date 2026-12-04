@@ -85,7 +85,7 @@ Restart the dashboard after a merge too: it imports the code once at startup.
 ## Importing statements
 
 1. The user drops files into `data/inbox/<source>/` (`bca`, `bca-cc`,
-   `mandiri-cc`, `jenius-cc`, `travelio`).
+   `mandiri-cc`, `jenius-cc`, `gopay`, `travelio`). GoPay: `--account GoPay --type ewallet`.
 2. Dry run first; check that each statement reconciles with its printed totals:
    `.venv/bin/python scripts/ingest_pdf.py data/inbox/bca-cc --account "BCA Credit Card" --type cc --dry-run`
    (CSV/XLSX go through `ingest.py`; Travelio through `ingest_travelio.py`).

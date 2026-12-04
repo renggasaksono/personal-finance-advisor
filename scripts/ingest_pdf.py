@@ -451,7 +451,8 @@ def ingest(paths: list[Path], db_path: Path, account: str | None,
                 if cat_id is None and p["direction"] == "expense":
                     uncategorized += 1
                 rows.append((p["date"], p["amount"], p["direction"], cat_id,
-                             merch, account_id, None, "statement", None))
+                             merch, account_id, None, "statement", None,
+                             p.get("external_ref")))
 
             if uncategorized:
                 print(f"  {uncategorized} uncategorized (run categorize.py later)")
