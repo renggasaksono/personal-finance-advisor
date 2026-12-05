@@ -142,6 +142,24 @@ def is_owner_transfer(line: str, ctx: Context) -> bool:
                 and ctx.mentions_owner(line) and not _FEE_RE.search(line))
 
 
+# Transfers whose other side is not a ledger account, written without a DB/CR
+# marker (PermataBank): a loan instalment ('Interest LN Pay.', 'Principal LN
+# Pay.'; the loan is a debts row kept by hand), a move to a savings plan
+# ('PB KE ...'), or money arriving ('TRF INCOMING BIFAST DARI ...', 'PB DARI').
+_UNTRACKED_OUT_RE = re.compile(r"\bLN Pay\b|^PB KE\b", re.I)
+_UNTRACKED_IN_RE = re.compile(r"^(?:TRF\b.*?\bDARI|PB DARI)\b", re.I)
+
+
+def untracked_transfer_sign(line: str) -> int:
+    """-1 / +1 for a transfer that really leaves / reaches the account because
+    its other side is not imported (see above); 0 if the line is not one."""
+    if _UNTRACKED_OUT_RE.search(line):
+        return -1
+    if _UNTRACKED_IN_RE.search(line):
+        return 1
+    return 0
+
+
 # The bank's own debit/credit marker, first one on the line ('BI-FAST DB',
 # 'SWITCHING CR / DR 008 ...').
 _BANK_MARKER_RE = re.compile(r"\b(DB|CR|KR)\b")
