@@ -35,7 +35,9 @@ DEFAULT_OUT = DEFAULT_DB.parent / "analysis_prompt.md"
 # Columns that hold JSON text and must be decoded before re-serializing.
 _JSON_COLS = {"category_totals", "budget_status", "goal_progress"}
 
-INSTRUCTIONS = """\
+DEFAULT_HOUSEHOLD = "Indonesian household"
+
+_INSTRUCTIONS_TEMPLATE = """\
 # Personal Finance Analysis Request
 
 You are acting as a financial analyst for an Indonesian household. Below are
@@ -63,13 +65,30 @@ income recorded in the ledger; `baseline` is the household's stated typical
 monthly income, used when no income was recorded — treat those months' savings
 rate as an estimate.
 
-Keep advice practical for a dual-income family of four. Where a recommendation
+Keep advice practical for {household_subject}. Where a recommendation
 depends on data not in the snapshots, say what additional info would help.
 
 ---
 
 ## Snapshots
 """
+
+
+def household_label(conn: sqlite3.Connection) -> str:
+    """Return a non-identifying household description from family_profile."""
+    row = conn.execute(
+        "SELECT value FROM family_profile WHERE key='household_size'"
+    ).fetchone()
+    size = (row[0] or "").strip() if row else ""
+    if size:
+        return f"family of {size} (Indonesia)"
+    return DEFAULT_HOUSEHOLD
+
+
+def _advice_subject(household: str) -> str:
+    if household.startswith("family of "):
+        return f"a {household.removesuffix(' (Indonesia)')}"
+    return f"an {household}" if household == DEFAULT_HOUSEHOLD else household
 
 
 def fetch_snapshots(conn: sqlite3.Connection, months: list[str] | None,
@@ -100,15 +119,19 @@ def fetch_snapshots(conn: sqlite3.Connection, months: list[str] | None,
     return out
 
 
-def build_prompt(snapshots: list[dict]) -> str:
+def build_prompt(snapshots: list[dict], household: str | None = None) -> str:
+    hh = household or DEFAULT_HOUSEHOLD
+    instructions = _INSTRUCTIONS_TEMPLATE.format(
+        household_subject=_advice_subject(hh)
+    )
     payload = {
         "generated_on": date.today().isoformat(),
         "currency": "IDR",
-        "household": "dual-income family of four (Indonesia)",
+        "household": hh,
         "snapshots": snapshots,
     }
     body = json.dumps(payload, indent=2, ensure_ascii=False)
-    return f"{INSTRUCTIONS}\n```json\n{body}\n```\n"
+    return f"{instructions}\n```json\n{body}\n```\n"
 
 
 def main() -> None:
@@ -128,13 +151,14 @@ def main() -> None:
     conn = connect(args.db)
     try:
         snapshots = fetch_snapshots(conn, args.months, args.latest)
+        household = household_label(conn)
     finally:
         conn.close()
 
     if not snapshots:
         raise SystemExit("No snapshots found. Run generate_snapshot.py first.")
 
-    prompt = build_prompt(snapshots)
+    prompt = build_prompt(snapshots, household=household)
     included = ", ".join(s["month"] for s in snapshots)
 
     if args.stdout:
