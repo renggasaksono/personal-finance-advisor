@@ -220,7 +220,8 @@ def account_balances(conn: sqlite3.Connection, month: str = "9999-12") -> dict[i
     has no other side here: the money really leaves the paying account (and the
     debt balance is maintained by hand). An e-wallet top-up moves money from
     the bank to the wallet: each side is applied to its own account. Likewise a transfer to or from an
-    account in your own name that is not imported (owner_names): the money
+    account in your own name that is not imported (owner_names, or a reference
+    listed in own_account_refs): the money
     really leaves or reaches the bank account, in the direction its DB/CR
     marker says. A time deposit stays in the bank's balance (and net worth)
     while it is open; once more has come back than went in, the difference

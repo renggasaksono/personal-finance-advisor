@@ -14,6 +14,12 @@ are transfers only if a 'credit' account exists, e-wallet top-ups only if that
 wallet is one of your accounts, money to/from your own name only if
 `owner_names` is set in the profile, and a rental operator's payout (Travelio)
 only if its owner statements are imported (rental.py counts that income).
+
+Some own-account moves never name you: a bank pays another bank's top-up
+virtual account ('.../FTFVA/... 12345/SOMEBANK / ...') and only the VA code
+says whose account it is. List such fragments in the profile's
+`own_account_refs` (comma-separated, case-insensitive) and a transfer line
+containing one is treated like an own-name transfer.
 """
 from __future__ import annotations
 
@@ -82,6 +88,7 @@ class Context:
     has_credit_account: bool = True
     ewallets: frozenset[str] | None = None        # wallet keys; None = any
     owner_names: tuple[str, ...] = ()
+    own_account_refs: tuple[str, ...] = ()         # e.g. a top-up VA code
     tracks_rental: bool = True                     # operator statements imported
 
     def tracks_wallet(self, line: str) -> bool:
@@ -96,14 +103,23 @@ class Context:
         low = re.sub(r"\s+", " ", line.lower())
         return any(n in low for n in self.owner_names)
 
+    def mentions_own_account(self, line: str) -> bool:
+        """The line names you, or carries one of your own-account references."""
+        low = re.sub(r"\s+", " ", line.lower())
+        return self.mentions_owner(line) or any(r in low for r in self.own_account_refs)
+
+
+def _profile_list(conn: sqlite3.Connection, key: str) -> tuple[str, ...]:
+    """A comma-separated profile value, lower-cased with spaces collapsed."""
+    row = conn.execute("SELECT value FROM family_profile WHERE key=?", (key,)).fetchone()
+    return tuple(re.sub(r"\s+", " ", n.strip().lower())
+                 for n in (row[0].split(",") if row and row[0] else []) if n.strip())
+
 
 def load_context(conn: sqlite3.Connection) -> Context:
     accounts = conn.execute("SELECT name, type FROM accounts").fetchall()
     wallets = {_wallet_key(n) for n, t in accounts if t == "ewallet"}
-    row = conn.execute(
-        "SELECT value FROM family_profile WHERE key='owner_names'").fetchone()
-    owners = tuple(re.sub(r"\s+", " ", n.strip().lower())
-                   for n in (row[0].split(",") if row else []) if n.strip())
+    owners = _profile_list(conn, "owner_names")
     try:
         rental = conn.execute("SELECT 1 FROM properties LIMIT 1").fetchone() is not None
     except sqlite3.OperationalError:              # DB from before the rental tables
@@ -112,6 +128,7 @@ def load_context(conn: sqlite3.Connection) -> Context:
         has_credit_account=any(t == "credit" for _, t in accounts),
         ewallets=frozenset(wallets),
         owner_names=owners,
+        own_account_refs=_profile_list(conn, "own_account_refs"),
         tracks_rental=rental,
     )
 
@@ -137,9 +154,11 @@ def is_deposit(line: str) -> bool:
 
 
 def is_owner_transfer(line: str, ctx: Context) -> bool:
-    """A bank transfer to or from an account in your own name (not its fee)."""
-    return bool(ctx.owner_names and _TRANSFER_WORD_RE.search(line)
-                and ctx.mentions_owner(line) and not _FEE_RE.search(line))
+    """A bank transfer to or from an account in your own name, or one listed in
+    `own_account_refs` (not its fee)."""
+    return bool((ctx.owner_names or ctx.own_account_refs)
+                and _TRANSFER_WORD_RE.search(line)
+                and ctx.mentions_own_account(line) and not _FEE_RE.search(line))
 
 
 # Transfers whose other side is not a ledger account, written without a DB/CR

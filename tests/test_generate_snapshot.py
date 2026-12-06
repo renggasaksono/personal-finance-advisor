@@ -179,6 +179,22 @@ def test_own_name_transfers_move_the_bank_balance(seeded_conn):
     assert s["total_expense"] == SEED_EXPENSE
 
 
+def test_own_account_ref_transfer_moves_the_bank_balance(seeded_conn):
+    """A transfer matched by own_account_refs is not spending, but the money
+    still leaves the bank account."""
+    c = seeded_conn
+    c.execute("INSERT OR REPLACE INTO family_profile (key, value) "
+              "VALUES ('own_account_refs', '77777/CONTOHBANK')")
+    commit_transactions(c, [
+        ("2026-08-20", 2_000_000, "transfer", None,
+         "TRSF E-BANKING DB / 2008/FTFVA/WS00001 / 77777/CONTOHBANK / [ACCT]",
+         1, None, "statement", None),
+    ])
+    s = gs.build_snapshot(c, "2026-08")
+    assert s["net_worth"] == SEED_START - SEED_EXPENSE - 2_000_000
+    assert s["total_expense"] == SEED_EXPENSE
+
+
 def test_own_name_transfers_ignored_without_owner_names(seeded_conn):
     c = seeded_conn
     commit_transactions(c, [("2026-08-20", 1_000_000, "transfer", None,
