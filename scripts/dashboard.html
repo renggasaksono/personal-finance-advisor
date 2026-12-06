@@ -76,6 +76,11 @@ table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nu
 th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
 th { font-size: 12px; color: var(--text-secondary); font-weight: 600; position: sticky; top: 0; background: var(--surface-1); }
 td.num, th.num { text-align: right; white-space: nowrap; }
+th[data-sort] button { all: unset; cursor: pointer; }
+th[data-sort] button:focus-visible { outline: 2px solid var(--series-1); outline-offset: 2px; border-radius: 3px; }
+th[data-sort] button::after { content: "↕"; margin-left: 4px; opacity: .35; }
+th[aria-sort="ascending"] button::after { content: "↑"; opacity: 1; }
+th[aria-sort="descending"] button::after { content: "↓"; opacity: 1; }
 td.desc { max-width: 420px; word-break: break-word; }
 td.muted { color: var(--text-muted); }
 .tag { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px;
@@ -169,7 +174,9 @@ td.muted { color: var(--text-muted); }
     </div>
     <div class="totals" id="tx-totals"></div>
     <div class="table-wrap"><table id="tx"><thead><tr>
-      <th>Date</th><th>Description</th><th>Category</th><th>Account</th><th>Type</th><th class="num">Amount (IDR)</th>
+      <th data-sort="date" aria-sort="descending"><button>Date</button></th><th data-sort="merchant"><button>Description</button></th>
+      <th data-sort="category"><button>Category</button></th><th data-sort="account"><button>Account</button></th>
+      <th data-sort="type"><button>Type</button></th><th data-sort="amount" class="num"><button>Amount (IDR)</button></th>
     </tr></thead><tbody></tbody></table></div>
     <p class="note" id="tx-note"></p>
   </section>
@@ -225,6 +232,8 @@ function short(n) {
 const trim = x => (x >= 100 ? x.toFixed(0) : x >= 10 ? x.toFixed(1) : x.toFixed(1)).replace(/\.0$/, "").replace(".", ",");
 const MONTHS = ["Jan","Feb","Mar","Apr","May","Jun","Jul","Aug","Sep","Oct","Nov","Dec"];
 const monthLabel = m => MONTHS[+m.slice(5, 7) - 1] + " " + m.slice(0, 4);
+// "2026-03-05" -> "5 Mar 2026"
+const dateLabel = d => d ? +d.slice(8, 10) + " " + MONTHS[+d.slice(5, 7) - 1] + " " + d.slice(0, 4) : "";
 const monthShort = m => MONTHS[+m.slice(5, 7) - 1] + " ’" + m.slice(2, 4);
 // Month labels need ~50px each. With many months, label every 2nd/3rd/... month on
 // calendar-aligned months (e.g. Jan, Apr, Jul, Oct), and never two labels closer than
@@ -427,9 +436,9 @@ function openTransactions(filters) {
   selectTab("transactions");
   loadTransactions();
 }
-let txTimer = null;
+let txTimer = null, txSort = { key: "date", dir: "desc" };
 async function loadTransactions() {
-  const p = new URLSearchParams();
+  const p = new URLSearchParams({ sort: txSort.key, dir: txSort.dir });
   ["month", "account", "type", "category", "q"].forEach(k => { const v = $("#f-" + k).value.trim(); if (v) p.set(k, v); });
   try {
     const d = await api("/api/transactions?" + p);
@@ -438,17 +447,26 @@ async function loadTransactions() {
       `<span>Transfers <b>${fmt(d.totals.transfer)}</b></span>`;
     const typeName = { expense: "Spending", income: "Income", transfer: "Transfer" };
     $("#tx tbody").innerHTML = d.rows.map(r => `<tr>
-      <td class="muted" style="white-space:nowrap">${esc(r.date)}</td>
+      <td class="muted" style="white-space:nowrap" title="${esc(r.date)}">${esc(dateLabel(r.date))}</td>
       <td class="desc">${esc((r.merchant || "").replace(/\n/g, " / "))}${r.notes ? `<div class="note">${esc(r.notes)}</div>` : ""}</td>
       <td>${r.category ? esc(r.category) : (r.type === "expense" ? `<span class="tag uncat">uncategorized</span>` : `<span class="muted">–</span>`)}</td>
       <td class="muted">${esc(r.account)}</td>
       <td><span class="tag ${r.type}">${typeName[r.type] || esc(r.type)}</span></td>
       <td class="num ${r.type === "income" ? "amt-income" : r.type === "transfer" ? "amt-transfer" : ""}">${fmt(r.amount)}</td></tr>`).join("")
       || `<tr><td colspan="6" class="empty">No transactions match.</td></tr>`;
-    $("#tx-note").textContent = d.truncated ? `Showing the newest ${d.rows.length} of ${d.count}. Narrow the filters to see the rest.` : "";
+    $("#tx-note").textContent = d.truncated ? `Showing the first ${d.rows.length} of ${d.count} in this order. Narrow the filters to see the rest.` : "";
   } catch (e) { showError(e); }
 }
 ["month", "account", "type", "category"].forEach(k => $("#f-" + k).addEventListener("change", loadTransactions));
+document.querySelectorAll("#tx th[data-sort]").forEach(th => th.querySelector("button").addEventListener("click", () => {
+  const key = th.dataset.sort;
+  // Text columns start A→Z; date and amount start newest/largest first.
+  txSort = txSort.key === key ? { key, dir: txSort.dir === "asc" ? "desc" : "asc" }
+    : { key, dir: key === "date" || key === "amount" ? "desc" : "asc" };
+  document.querySelectorAll("#tx th[data-sort]").forEach(h =>
+    h.dataset.sort === key ? h.setAttribute("aria-sort", txSort.dir === "asc" ? "ascending" : "descending") : h.removeAttribute("aria-sort"));
+  loadTransactions();
+}));
 $("#f-q").addEventListener("input", () => { clearTimeout(txTimer); txTimer = setTimeout(loadTransactions, 250); });
 
 // ---- accounts & goals -----------------------------------------------------------------
@@ -460,9 +478,9 @@ function renderAccounts() {
     ["Accounts", fmt(cash), "Ledger balances"], ["Investments", fmt(m.investments_total), "Latest valuations"],
     ["Assets", fmt(m.assets_total), m.assets.length + " asset(s)"], ["Debts", fmt(debt), m.debts.length + " debt(s)"],
   ].map(([k, v, s]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${esc(s)}</div></div>`).join("");
-  $("#accounts").innerHTML = `<table><thead><tr><th>Account</th><th>Type</th><th>Transactions</th><th>From – to</th><th class="num">Starting</th><th class="num">Balance now</th></tr></thead><tbody>` +
-    m.accounts.map(a => `<tr><td>${esc(a.name)}</td><td><span class="tag">${esc(a.type)}</span></td><td>${a.n}</td>
-      <td class="muted">${a.first ? esc(a.first) + " – " + esc(a.last) : "–"}</td><td class="num">${fmt(a.starting_balance)}</td>
+  $("#accounts").innerHTML = `<table><thead><tr><th>Account</th><th>Type</th><th>Data from – to</th><th class="num">Starting</th><th class="num">Balance now</th></tr></thead><tbody>` +
+    m.accounts.map(a => `<tr><td>${esc(a.name)}</td><td><span class="tag">${esc(a.type)}</span></td>
+      <td class="muted" style="white-space:nowrap">${a.first ? esc(dateLabel(a.first)) + " – " + esc(dateLabel(a.last)) : "–"}</td><td class="num">${fmt(a.starting_balance)}</td>
       <td class="num">${a.balance == null ? `<span class="muted" title="Counted through its debts row">see Debts</span>` : fmt(a.balance)}</td></tr>`).join("") + "</tbody></table>";
   $("#assets").innerHTML = m.assets.length ? `<table><thead><tr><th>Asset</th><th>Type</th><th class="num">Bought for</th><th class="num">Value now</th><th class="num">Linked debt</th><th class="num">Equity</th></tr></thead><tbody>` +
     m.assets.map(a => `<tr><td>${esc(a.name)}${a.notes ? `<div class="note">${esc(a.notes)}</div>` : ""}</td><td><span class="tag">${esc(a.type)}</span></td>
