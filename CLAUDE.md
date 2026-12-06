@@ -145,6 +145,9 @@ empty goals/budgets are the usual "what's missing" answer.
   date and minimum from the card's latest statement (`statements.due_date`,
   `balance_due`, `minimum_payment`, filled at import). For statements imported
   before that: `ingest_pdf.py data/archive/<card> --backfill` (dry run first).
+  `check` (paid/late/missed) and `upcoming` (forecast) only read. `upcoming`
+  counts scheduled items only, so an account funded by an unscheduled transfer
+  shows as short: schedule it with `--kind transfer --to ACCOUNT`.
 
 ## GitHub workflow
 
