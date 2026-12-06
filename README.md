@@ -84,6 +84,12 @@ python scripts/categorize.py set "Warung Tegal" "Household"
 python scripts/categorize.py review          # interactive
 python scripts/categorize.py stats
 
+# 3b. Recurring payments and income (the schedule for a cashflow forecast)
+python scripts/recurring.py detect           # suggests items + prints an 'add' command for each
+python scripts/recurring.py add "Phone" --kind bill --account "Card A" --day 15 --amount 250rb --mode average --pattern "mobile co"
+python scripts/recurring.py add "Car loan" --kind loan --account "BCA Checking" --day 25 --amount 3jt --remaining 8
+python scripts/recurring.py list             # next due date + monthly totals
+
 # 4. Roll up into monthly snapshots (the only data shared externally)
 python scripts/generate_snapshot.py --all
 python scripts/generate_snapshot.py 2026-08 --show   # inspect before sharing

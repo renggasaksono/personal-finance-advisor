@@ -138,6 +138,10 @@ empty goals/budgets are the usual "what's missing" answer.
   `data/scrubbed/` before anything is shared. `--check` verifies the output.
 - `scripts/setup.py`: accounts, debts, assets, goals, budgets, profile (no raw SQL).
 - `scripts/rental.py`: per-apartment reports, cost tagging and rules.
+- `scripts/recurring.py`: recurring payments/income (`recurring_items`). `detect`
+  only reads; `add` is a DB write, so confirm the items with the user first. A
+  charge billed to a card names the card as its account (it is paid through the
+  card bill). Needs `migrate.py` on an existing DB.
 
 ## GitHub workflow
 

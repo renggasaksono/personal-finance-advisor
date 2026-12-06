@@ -195,6 +195,34 @@ CREATE TABLE IF NOT EXISTS statements (
     ingested_at  TEXT    NOT NULL DEFAULT (datetime('now'))
 );
 
+-- Payments and income that repeat on a schedule (bills, subscriptions, loan
+-- instalments, card bills, salary). See scripts/recurring.py. account_id is the
+-- account the money leaves (or, for income, lands in); a charge billed to a
+-- card names the card. match_pattern is a case-insensitive substring of
+-- transactions.merchant used to recognise payments of this item.
+CREATE TABLE IF NOT EXISTS recurring_items (
+    id            INTEGER PRIMARY KEY,
+    name          TEXT    NOT NULL UNIQUE,
+    kind          TEXT    NOT NULL
+                          CHECK (kind IN ('income', 'bill', 'subscription', 'loan',
+                                          'card_bill', 'transfer')),
+    account_id    INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+    category_id   INTEGER REFERENCES categories(id) ON DELETE SET NULL,
+    amount        INTEGER,                -- expected amount per payment, IDR
+    amount_mode   TEXT    NOT NULL DEFAULT 'fixed'
+                          CHECK (amount_mode IN ('fixed', 'average', 'statement')),
+    frequency     TEXT    NOT NULL DEFAULT 'monthly'
+                          CHECK (frequency IN ('monthly', 'semimonthly', 'quarterly', 'yearly')),
+    due_day       INTEGER NOT NULL CHECK (due_day BETWEEN 1 AND 31),
+    due_day2      INTEGER CHECK (due_day2 BETWEEN 1 AND 31),   -- semimonthly only
+    start_date    TEXT,                   -- first payment; anchors quarterly/yearly
+    end_date      TEXT,                   -- last payment (NULL = open-ended)
+    debt_id       INTEGER REFERENCES debts(id) ON DELETE SET NULL,
+    match_pattern TEXT,
+    active        INTEGER NOT NULL DEFAULT 1,
+    notes         TEXT
+);
+
 -- ===== Rental property (managed by an operator such as Travelio) ==========
 -- See scripts/rental.py. Local only: never part of a snapshot.
 
@@ -303,6 +331,7 @@ _DROP_ORDER = [
     "property_statements",
     "properties",
     "statements",
+    "recurring_items",
     "debts",
     "assets",
     "investment_valuations",
