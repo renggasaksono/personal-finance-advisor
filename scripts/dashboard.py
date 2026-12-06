@@ -71,11 +71,17 @@ def meta(conn: sqlite3.Connection) -> dict:
         "SELECT COALESCE(SUM(v.market_value), 0) FROM investment_valuations v "
         "WHERE v.date = (SELECT MAX(date) FROM investment_valuations w "
         "WHERE w.investment_id = v.investment_id)").fetchone()[0]
-    assets = conn.execute(
-        "SELECT COALESCE(SUM(current_est_value), 0) FROM assets").fetchone()[0]
-    return {"accounts": accounts, "debts": debts, "goals": goals,
+    assets = [dict(r) for r in conn.execute(
+        "SELECT a.id, a.name, a.type, a.acquired_value, a.acquired_date, "
+        "a.current_est_value, a.valuation_date, a.notes, "
+        "COALESCE(SUM(d.current_balance), 0) AS linked_debt, "
+        "group_concat(d.name, ', ') AS linked_debt_names "
+        "FROM assets a LEFT JOIN debts d ON d.linked_asset_id=a.id "
+        "GROUP BY a.id ORDER BY a.current_est_value DESC, a.name")]
+    return {"accounts": accounts, "debts": debts, "goals": goals, "assets": assets,
             "categories": categories, "investments_total": investments,
-            "assets_total": assets, "baseline_income": gs.baseline_income(conn)}
+            "assets_total": sum(a["current_est_value"] for a in assets),
+            "baseline_income": gs.baseline_income(conn)}
 
 
 def properties(conn: sqlite3.Connection) -> dict:

@@ -181,6 +181,11 @@ td.muted { color: var(--text-muted); }
       <p class="sub">Balance = starting balance + income − spending (card payments leave the paying account).</p>
       <div id="accounts"></div>
     </div>
+    <div class="card" style="margin-bottom:12px">
+      <h2>Assets</h2>
+      <p class="sub">Estimated values, entered by hand with setup.py asset. Equity = value − linked debts.</p>
+      <div id="assets"></div>
+    </div>
     <div class="grid2">
       <div class="card"><h2>Debts</h2><p class="sub">Balances are entered by hand with setup.py debt set.</p><div id="debts"></div></div>
       <div class="card"><h2>Goals</h2><p class="sub">Saved so far against each target.</p><div id="goals"></div></div>
@@ -453,12 +458,20 @@ function renderAccounts() {
   const debt = m.debts.reduce((s, d) => s + d.current_balance, 0);
   $("#acct-tiles").innerHTML = [
     ["Accounts", fmt(cash), "Ledger balances"], ["Investments", fmt(m.investments_total), "Latest valuations"],
-    ["Assets", fmt(m.assets_total), "Estimated values"], ["Debts", fmt(debt), m.debts.length + " debt(s)"],
+    ["Assets", fmt(m.assets_total), m.assets.length + " asset(s)"], ["Debts", fmt(debt), m.debts.length + " debt(s)"],
   ].map(([k, v, s]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${esc(s)}</div></div>`).join("");
   $("#accounts").innerHTML = `<table><thead><tr><th>Account</th><th>Type</th><th>Transactions</th><th>From – to</th><th class="num">Starting</th><th class="num">Balance now</th></tr></thead><tbody>` +
     m.accounts.map(a => `<tr><td>${esc(a.name)}</td><td><span class="tag">${esc(a.type)}</span></td><td>${a.n}</td>
       <td class="muted">${a.first ? esc(a.first) + " – " + esc(a.last) : "–"}</td><td class="num">${fmt(a.starting_balance)}</td>
       <td class="num">${a.balance == null ? `<span class="muted" title="Counted through its debts row">see Debts</span>` : fmt(a.balance)}</td></tr>`).join("") + "</tbody></table>";
+  $("#assets").innerHTML = m.assets.length ? `<table><thead><tr><th>Asset</th><th>Type</th><th class="num">Bought for</th><th class="num">Value now</th><th class="num">Linked debt</th><th class="num">Equity</th></tr></thead><tbody>` +
+    m.assets.map(a => `<tr><td>${esc(a.name)}${a.notes ? `<div class="note">${esc(a.notes)}</div>` : ""}</td><td><span class="tag">${esc(a.type)}</span></td>
+      <td class="num">${a.acquired_value == null ? "–" : fmt(a.acquired_value)}${a.acquired_date ? `<div class="note">${esc(a.acquired_date)}</div>` : ""}</td>
+      <td class="num">${a.current_est_value ? fmt(a.current_est_value) : `<span class="muted" title="Value 0 understates net worth">not valued</span>`}${a.valuation_date ? `<div class="note">as of ${esc(a.valuation_date)}</div>` : ""}</td>
+      <td class="num">${a.linked_debt ? fmt(a.linked_debt) + `<div class="note">${esc(a.linked_debt_names)}</div>` : "–"}</td>
+      <td class="num">${fmt(a.current_est_value - a.linked_debt)}</td></tr>`).join("") +
+    `<tr><td><strong>Total</strong></td><td></td><td></td><td class="num"><strong>${fmt(m.assets_total)}</strong></td><td></td><td></td></tr></tbody></table>`
+    : `<p class="empty">No assets yet. Add one with <code>setup.py asset add</code>.</p>`;
   $("#debts").innerHTML = m.debts.length ? `<table><thead><tr><th>Debt</th><th class="num">Owed</th><th class="num">Per month</th><th class="num">Rate</th></tr></thead><tbody>` +
     m.debts.map(d => `<tr><td>${esc(d.name)}${d.start_date ? `<div class="note">as of ${esc(d.start_date)}</div>` : ""}</td><td class="num">${fmt(d.current_balance)}</td>
       <td class="num">${fmt(d.monthly_payment)}</td><td class="num">${d.interest_rate == null ? "–" : esc(d.interest_rate) + "%"}</td></tr>`).join("") + "</tbody></table>"
