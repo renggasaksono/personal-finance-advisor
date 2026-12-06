@@ -107,3 +107,22 @@ def test_database_is_opened_read_only(server):
 def test_unknown_path_404(server):
     port, _ = server
     assert _get(port, "/api/nope")[0] == 404
+
+
+def test_meta_lists_assets_with_linked_debt(seeded_db_path, seeded_conn):
+    seeded_conn.execute(
+        "INSERT INTO assets (id, name, type, acquired_value, current_est_value) "
+        "VALUES (901, 'Apartemen Contoh', 'property', 400000000, 600000000), "
+        "(902, 'Motor Contoh', 'vehicle', NULL, 0)")
+    seeded_conn.execute(
+        "INSERT INTO debts (name, current_balance, linked_asset_id) "
+        "VALUES ('KPR Contoh', 250000000, 901)")
+    seeded_conn.commit()
+    conn = dashboard.connect_ro(seeded_db_path)
+    m = dashboard.meta(conn)
+    by_name = {a["name"]: a for a in m["assets"]}
+    apt = by_name["Apartemen Contoh"]
+    assert apt["linked_debt"] == 250_000_000 and apt["linked_debt_names"] == "KPR Contoh"
+    assert by_name["Motor Contoh"]["linked_debt"] == 0
+    assert m["assets_total"] == sum(a["current_est_value"] for a in m["assets"])
+    assert m["assets"][0]["current_est_value"] >= m["assets"][-1]["current_est_value"]
