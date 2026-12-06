@@ -163,6 +163,14 @@ income nor spending. The PDF parser marks these automatically:
   payment line with `--type cc`)
 - e-wallet top-ups (`TOP UP GOPAY`, or any top-up with `--type ewallet`).
   Phone-credit top-ups (`TOP UP PULSA`) stay spending.
+- transfers to or from your own name (or a household member's), once the names
+  are in the profile: `setup.py profile set owner_names "Name One, Name Two"`.
+- transfers whose line never names you, such as a payment into another bank's
+  top-up virtual account (`.../FTFVA/... 12345/SOMEBANK / ...`): list a
+  fragment that identifies them with
+  `setup.py profile set own_account_refs "12345/SOMEBANK"` (comma-separated).
+  Only lines that are already bank transfers match, and the money still
+  leaves the bank balance.
 
 Without this, importing both a bank and a card statement counted the card bill
 as spending on top of the card charges it pays for. Rows imported before this

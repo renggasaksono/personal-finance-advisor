@@ -68,6 +68,39 @@ def test_load_context(seeded_conn):
     assert is_transfer("BI-FAST DB / TRANSFER KE 009 SITI RAHMA", "bank", ctx)
 
 
+# Payment into another bank's top-up VA: only the VA code says whose account it is.
+OWN_VA = "TRSF E-BANKING DB / 0110/FTFVA/WS00001 / 77777/CONTOHBANK / [ACCT]"
+WITH_REF = Context(has_credit_account=False, ewallets=frozenset(),
+                   own_account_refs=("77777/contohbank",))
+
+
+def test_own_account_ref_makes_a_transfer():
+    assert is_transfer(OWN_VA, "bank", WITH_REF)
+    assert classify_direction(OWN_VA, "bank", WITH_REF) == "transfer"
+
+
+def test_own_account_ref_unset_stays_spending():
+    assert classify_direction(OWN_VA, "bank", TRACKS_NONE) == "expense"
+
+
+@pytest.mark.parametrize("line", [
+    "TRANSAKSI DEBIT / TGL: 1003 QR 014 00000.00 77777/CONTOHBANK",   # no transfer word
+    "TRSF E-BANKING DB / BIAYA / 77777/CONTOHBANK",                  # the fee
+    "TRSF E-BANKING DB / 0110/FTFVA/WS00001 / 88888/OTHERBANK / [ACCT]",
+])
+def test_own_account_ref_needs_a_matching_transfer(line):
+    assert not is_transfer(line, "bank", WITH_REF)
+
+
+def test_load_context_reads_own_account_refs(seeded_conn):
+    seeded_conn.execute("INSERT INTO family_profile (key, value) VALUES "
+                        "('own_account_refs', ' 77777/ContohBank , 99999/X ')")
+    ctx = load_context(seeded_conn)
+    assert ctx.own_account_refs == ("77777/contohbank", "99999/x")
+    assert ctx.owner_names == ()
+    assert is_transfer(OWN_VA, "bank", ctx)
+
+
 def test_seed_without_card_or_owner(seeded_conn):
     ctx = load_context(seeded_conn)
     assert not ctx.has_credit_account and ctx.owner_names == ()
