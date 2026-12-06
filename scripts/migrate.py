@@ -10,7 +10,9 @@ Adds the statement-ingestion + dedup features to a DB created before them:
   - backfills dedup_hash for existing rows
 And the rental-property tables (properties, property_statements, ...: see
 rental.py), created by create_schema.
-And the recurring_items table (payment schedule: see recurring.py).
+And the recurring_items table (payment schedule: see recurring.py), and the
+statements bill columns (statement_date, due_date, balance_due,
+minimum_payment) that card statements fill in.
 And the liability / income-basis changes:
   - 'credit' added to the accounts.type CHECK (table rebuild)
   - snapshots.income_basis column
@@ -180,6 +182,12 @@ def main() -> None:
 
         # statements table + any other new objects from the canonical schema.
         create_schema(conn)
+        stmt_cols = _columns(conn, "statements")
+        for col, decl in (("statement_date", "TEXT"), ("due_date", "TEXT"),
+                          ("balance_due", "INTEGER"), ("minimum_payment", "INTEGER")):
+            if col not in stmt_cols:
+                conn.execute(f"ALTER TABLE statements ADD COLUMN {col} {decl}")
+                print(f"  added statements.{col}.")
         if "income_basis" not in _columns(conn, "snapshots"):
             conn.execute("ALTER TABLE snapshots ADD COLUMN income_basis TEXT")
             print("  added snapshots.income_basis.")

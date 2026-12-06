@@ -88,7 +88,9 @@ python scripts/categorize.py stats
 python scripts/recurring.py detect           # suggests items + prints an 'add' command for each
 python scripts/recurring.py add "Phone" --kind bill --account "Card A" --day 15 --amount 250rb --mode average --pattern "mobile co"
 python scripts/recurring.py add "Car loan" --kind loan --account "BCA Checking" --day 25 --amount 3jt --remaining 8
-python scripts/recurring.py list             # next due date + monthly totals
+python scripts/recurring.py list             # next due date + monthly totals; card bills
+                                             # follow the latest statement's due date
+python scripts/ingest_pdf.py data/archive/bca-cc --backfill --dry-run   # due dates of older statements
 
 # 4. Roll up into monthly snapshots (the only data shared externally)
 python scripts/generate_snapshot.py --all

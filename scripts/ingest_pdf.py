@@ -39,7 +39,7 @@ from pii import redact as redact_text, redact_field    # noqa: E402
 # Re-exported: callers and tests use ingest_pdf.classify_direction / DIRECTIONS.
 from classify import (DIRECTIONS, Context, classify_direction,  # noqa: E402,F401
                       is_transfer, load_context)
-from parsers import find_parser                       # noqa: E402
+from parsers import BILL_KEYS, find_parser, statement_bill  # noqa: E402
 
 AI_MODEL_DEFAULT = os.getenv("PFA_AI_MODEL", "claude-opus-5")
 SOURCE_TYPES = ("cc", "ewallet", "bank", "other")
@@ -357,7 +357,11 @@ def _unlock(path: Path, batch_pw: str | None):
 def ingest(paths: list[Path], db_path: Path, account: str | None,
            source_type: str | None, use_ai: bool, model: str,
            dry_run: bool, force: bool, redact: bool = True,
-           password: str | None = None) -> int:
+           password: str | None = None, backfill: bool = False) -> int:
+    """Import statements; returns the number of rows inserted.
+
+    backfill=True imports nothing: for files already imported it reads the
+    card bill figures (due date, balance, minimum) into their statements row."""
     conn = connect(db_path)
     total_inserted = 0
     failed: list[str] = []      # statements a STRICT parser refused
@@ -390,6 +394,9 @@ def ingest(paths: list[Path], db_path: Path, account: str | None,
             existing = conn.execute(
                 "SELECT id, ingested_at FROM statements WHERE file_hash=?",
                 (fhash,)).fetchone()
+            if backfill:
+                batch_pw = _backfill_bill(conn, path, existing, dry_run, batch_pw)
+                continue
             if existing and not force:
                 print(f"\n{path.name}: already ingested {existing[1]} "
                       f"(use --force to re-ingest). Skipping.")
@@ -402,6 +409,7 @@ def ingest(paths: list[Path], db_path: Path, account: str | None,
                 continue
             print(f"  [{method}] — {len(text):,} chars extracted")
 
+            bank = None
             if use_ai:
                 if redact:
                     text, pii_counts = redact_text(text)
@@ -433,6 +441,10 @@ def ingest(paths: list[Path], db_path: Path, account: str | None,
                 print("  ! no transactions parsed. "
                       "Try --ai, or check the extracted text.")
                 continue
+
+            bill = statement_bill(bank, text)
+            if bill:
+                print("  " + _bill_line(bill))
 
             ambiguous = sum(1 for p in parsed if p.get("ambiguous"))
             dates = sorted(p["date"] for p in parsed)
@@ -470,12 +482,15 @@ def ingest(paths: list[Path], db_path: Path, account: str | None,
                 continue
 
             inserted, dups = commit_transactions(conn, rows)
+            bill = bill or {}
             conn.execute(
                 "INSERT OR IGNORE INTO statements "
                 "(file_hash, file_name, source_type, account_id, "
-                " period_start, period_end, row_count) VALUES (?,?,?,?,?,?,?)",
+                " period_start, period_end, row_count, "
+                " statement_date, due_date, balance_due, minimum_payment) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                 (fhash, path.name, source_type, account_id,
-                 dates[0], dates[-1], inserted),
+                 dates[0], dates[-1], inserted, *(bill.get(k) for k in BILL_KEYS)),
             )
             conn.commit()
             total_inserted += inserted
@@ -486,12 +501,45 @@ def ingest(paths: list[Path], db_path: Path, account: str | None,
 
         if dry_run:
             print("\n[dry-run] No rows written.")
+        elif backfill:
+            print("\nBackfill done: no transactions were imported.")
         if failed:
             raise SystemExit(f"{len(failed)} statement(s) did not reconcile "
                              f"and were not imported: {', '.join(failed)}")
         return total_inserted
     finally:
         conn.close()
+
+
+def _bill_line(bill: dict) -> str:
+    fmt = lambda n: "-" if n is None else f"{n:,}"
+    return (f"bill: closed {bill['statement_date'] or '-'}, due {bill['due_date']}, "
+            f"balance {fmt(bill['balance_due'])}, minimum {fmt(bill['minimum_payment'])}")
+
+
+def _backfill_bill(conn, path: Path, existing, dry_run: bool,
+                   batch_pw: str | None) -> str | None:
+    """Fill the bill columns of an already-imported card statement. Returns the
+    password to reuse for the rest of the batch."""
+    if not existing:
+        print(f"\n{path.name}: not imported yet (backfill only updates "
+              "imported statements). Skipping.")
+        return batch_pw
+    print(f"\n{path.name}")
+    text, _method, batch_pw = _unlock(path, batch_pw)
+    if text is None:
+        print("  ! could not unlock (wrong/no password), skipping.")
+        return batch_pw
+    bill = statement_bill(find_parser(text), text)
+    if not bill:
+        print("  no card bill figures (not a card statement, or no due date found).")
+        return batch_pw
+    print("  " + _bill_line(bill))
+    if not dry_run:
+        conn.execute(f"UPDATE statements SET {', '.join(f'{k}=?' for k in BILL_KEYS)} "
+                     "WHERE id=?", [bill[k] for k in BILL_KEYS] + [existing[0]])
+        conn.commit()
+    return batch_pw
 
 
 def collect_pdfs(target: Path) -> list[Path]:
@@ -521,6 +569,9 @@ def main() -> None:
                         "in .env, or leave blank to be prompted securely)")
     parser.add_argument("--dry-run", action="store_true",
                         help="Parse and preview without writing")
+    parser.add_argument("--backfill", action="store_true",
+                        help="Import nothing; read the card bill figures (due date, "
+                        "balance, minimum) of already-imported statements")
     args = parser.parse_args()
 
     if not args.target.exists():
@@ -530,7 +581,8 @@ def main() -> None:
         raise SystemExit(f"No PDF files found in {args.target}")
     print(f"Found {len(pdfs)} PDF(s). Parser: {'AI' if args.ai else 'local'}")
     ingest(pdfs, args.db, args.account, args.source_type, args.ai,
-           args.model, args.dry_run, args.force, args.redact, args.password)
+           args.model, args.dry_run, args.force, args.redact, args.password,
+           args.backfill)
 
 
 if __name__ == "__main__":
