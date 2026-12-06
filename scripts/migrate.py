@@ -12,7 +12,8 @@ And the rental-property tables (properties, property_statements, ...: see
 rental.py), created by create_schema.
 And the recurring_items table (payment schedule: see recurring.py), and the
 statements bill columns (statement_date, due_date, balance_due,
-minimum_payment) that card statements fill in.
+minimum_payment) that card statements fill in, and
+recurring_items.to_account_id (where a scheduled transfer lands).
 And the liability / income-basis changes:
   - 'credit' added to the accounts.type CHECK (table rebuild)
   - snapshots.income_basis column
@@ -182,6 +183,10 @@ def main() -> None:
 
         # statements table + any other new objects from the canonical schema.
         create_schema(conn)
+        if "to_account_id" not in _columns(conn, "recurring_items"):
+            conn.execute("ALTER TABLE recurring_items ADD COLUMN to_account_id "
+                         "INTEGER REFERENCES accounts(id) ON DELETE SET NULL")
+            print("  added recurring_items.to_account_id.")
         stmt_cols = _columns(conn, "statements")
         for col, decl in (("statement_date", "TEXT"), ("due_date", "TEXT"),
                           ("balance_due", "INTEGER"), ("minimum_payment", "INTEGER")):

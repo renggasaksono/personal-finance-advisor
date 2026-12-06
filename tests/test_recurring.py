@@ -385,3 +385,134 @@ def test_migrate_adds_bill_columns(tmp_path, monkeypatch):
     cols = {r[1] for r in c.execute("PRAGMA table_info(statements)")}
     c.close()
     assert {"statement_date", "due_date", "balance_due", "minimum_payment"} <= cols
+
+
+# --------------------------------------------------------------------------
+# check and upcoming
+# --------------------------------------------------------------------------
+
+def _sched(conn, name, **kw):
+    item = {"name": name, "kind": "bill", "account_id": 1, "amount": 1_000_000,
+            "amount_mode": "fixed", "frequency": "monthly", "due_day": 10,
+            "match_pattern": None}
+    item.update(kw)
+    cols = list(item)
+    conn.execute(f"INSERT INTO recurring_items ({', '.join(cols)}) VALUES "
+                 f"({', '.join('?' * len(cols))})", list(item.values()))
+    conn.commit()
+    conn.row_factory = __import__("sqlite3").Row
+    row = conn.execute("SELECT * FROM recurring_items WHERE name=?", (name,)).fetchone()
+    conn.row_factory = None
+    return row
+
+
+def test_windows_split_between_dues():
+    w = rc._windows([date(2026, 1, 10), date(2026, 2, 10), date(2026, 3, 10)])
+    assert w[0] == (date(2025, 12, 26), date(2026, 1, 25))
+    assert w[1] == (date(2026, 1, 26), date(2026, 2, 23))
+    assert w[2][1] == date(2026, 3, 25)
+
+
+def test_payment_status_ok_late_missed_amount(conn):
+    _setup(conn)
+    _txn(conn, "2026-01-09", 1_000_000, "POWER CO 0101")              # on time
+    _txn(conn, "2026-02-14", 1_000_000, "POWER CO 0202")              # 4 days late
+    # March: nothing                                                   # missed
+    _txn(conn, "2026-04-10", 1_400_000, "POWER CO 0404")              # too much
+    _txn(conn, "2026-04-30", 5, "OTHER")                              # data reaches May
+    item = _sched(conn, "Power", match_pattern="power co")
+    got = [(p.due, p.status, p.days_late)
+           for p in rc.payment_status(conn, item, date(2026, 1, 1), date(2026, 5, 31))]
+    assert got == [(date(2026, 1, 10), "ok", 0), (date(2026, 2, 10), "late", 4),
+                   (date(2026, 3, 10), "missed", 0), (date(2026, 4, 10), "high", 0),
+                   (date(2026, 5, 10), "pending", 0)]
+
+
+def test_payment_status_sums_split_rows_and_other_accounts(conn):
+    _setup(conn)
+    # A loan posted as principal + interest rows is one payment.
+    _txn(conn, "2026-01-29", 600_000, "Principal LN Pay.", ttype="transfer")
+    _txn(conn, "2026-01-29", 400_000, "Interest LN Pay.", ttype="transfer")
+    # February paid from another account.
+    _txn(conn, "2026-02-28", 1_000_000, "Principal LN Pay.", account=3, ttype="transfer")
+    item = _sched(conn, "Mortgage", kind="loan", due_day=29, match_pattern="ln pay")
+    pays = rc.payment_status(conn, item, date(2026, 1, 1), date(2026, 2, 28))
+    assert [(p.status, p.paid, p.paid_from) for p in pays] == [
+        ("ok", 1_000_000, None), ("ok", 1_000_000, "Bank B")]
+
+
+def test_card_bill_checked_on_card_against_statement_minimum(conn):
+    _bill_setup(conn)          # statements due 2026-11-08 (min 200k), 2026-12-08 (225k)
+    _txn(conn, "2026-11-11", 300_000, "PAYMENT THANK YOU", account=2, ttype="transfer")
+    _txn(conn, "2026-12-05", 100_000, "PAYMENT THANK YOU", account=2, ttype="transfer")
+    _txn(conn, "2026-12-20", 1, "LATEST", account=2)
+    item = _sched(conn, "Card A bill", kind="card_bill", debt_id=2, due_day=8,
+                  amount_mode="statement", amount=None)
+    pays = rc.payment_status(conn, item, date(2026, 11, 1), date(2026, 12, 31))
+    assert [(p.due, p.status, p.days_late, p.minimum) for p in pays] == [
+        (date(2026, 11, 8), "late", 3, True), (date(2026, 12, 8), "low", 0, True)]
+
+
+def test_card_bill_falls_back_to_bank_side(conn):
+    _bill_setup(conn)
+    _txn(conn, "2026-11-01", 1, "OLDER", account=2)      # card ledger ends before the due
+    _txn(conn, "2026-12-07", 300_000, "KARTU KREDIT CARD A", ttype="transfer")
+    item = _sched(conn, "Card A bill", kind="card_bill", debt_id=2, due_day=8,
+                  match_pattern="kartu kredit card a")
+    pays = rc.payment_status(conn, item, date(2026, 12, 1), date(2026, 12, 31))
+    assert [(p.status, p.paid, p.paid_from) for p in pays] == [("ok", 300_000, None)]
+
+
+def test_check_cmd_output(conn, db_path, capsys, monkeypatch):
+    _setup(conn)
+    _txn(conn, "2026-11-14", 1_000_000, "POWER CO 1111")
+    _txn(conn, "2026-12-05", 5, "OTHER")
+    _sched(conn, "Power", match_pattern="power co")
+    _sched(conn, "Rent", due_day=1)                       # no pattern
+    monkeypatch.setattr(rc, "date", type("D", (date,), {"today": staticmethod(
+        lambda: date(2026, 12, 6))}))
+    _run(db_path, "check", "--months", "1")
+    out = capsys.readouterr().out
+    assert "late 4d" in out
+    assert "Power: due 2026-11-10, expected 1,000,000, paid 1,000,000 on 2026-11-14 " \
+           "(4 days late)" in out
+    assert "Not checked (no --pattern): Rent" in out
+
+
+def test_upcoming_balances_transfers_and_cards(conn, db_path, capsys, monkeypatch):
+    _setup(conn)
+    conn.execute("UPDATE accounts SET starting_balance = 500000 WHERE id = 3")
+    _txn(conn, "2026-12-03", 2_000_000, "OPENING", ttype="income")   # Bank A: 2.0M, Dec 3
+    _txn(conn, "2026-12-03", 1, "X", account=3, ttype="income")
+    _sched(conn, "Salary", kind="income", amount=5_000_000, due_day=15)
+    _sched(conn, "Power", amount=1_500_000, due_day=10)
+    _sched(conn, "Top up B", kind="transfer", amount=1_000_000, due_day=12, to_account_id=3)
+    _sched(conn, "Mortgage", kind="loan", account_id=3, amount=2_000_000, due_day=20)
+    _sched(conn, "Streaming", kind="subscription", account_id=2, amount=65_000, due_day=11)
+    monkeypatch.setattr(rc, "date", type("D", (date,), {"today": staticmethod(
+        lambda: date(2026, 12, 6))}))
+    _run(db_path, "upcoming", "--days", "20")
+    out = capsys.readouterr().out
+    assert "Bank A -> Bank B" in out
+    assert "on the card; paid with its bill" in out
+    assert "BELOW ZERO" in out                    # Bank B: 0.5M + 1M - 2M
+    lines = {l.split()[0] + " " + l.split()[1]: l for l in out.splitlines()
+             if l.startswith("Bank ")}
+    # Bank A: 2M - 1.5M (10th) - 1M (12th) = -0.5M before salary on the 15th.
+    assert "4,500,000" in lines["Bank A"] and "-500,000 on 2026-12-12" in lines["Bank A"]
+    assert "SHORT" in lines["Bank B"]
+    assert "Not in any balance: 65,000 on the card" in out
+
+
+def test_transfer_needs_kind_transfer(conn, db_path):
+    _setup(conn)
+    conn.commit()
+    with pytest.raises(SetupError, match="only for --kind transfer"):
+        _run(db_path, "add", "X", "--kind", "bill", "--account", "Bank A", "--to", "Bank B",
+             "--day", "1", "--amount", "1jt")
+    with pytest.raises(SetupError, match="same account"):
+        _run(db_path, "add", "X", "--kind", "transfer", "--account", "Bank A",
+             "--to", "Bank A", "--day", "1", "--amount", "1jt")
+    _run(db_path, "add", "X", "--kind", "transfer", "--account", "Bank A", "--to", "Bank B",
+         "--day", "1", "--amount", "1jt")
+    assert _item(conn, "X")["to_account_id"] == 3

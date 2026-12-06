@@ -16,6 +16,14 @@ that is a card, else the card account named like the item's debt. `list`
 then shows the statement's due date and, with --mode statement, its minimum
 payment, and flags a due day or debt balance that disagrees with it.
 
+`check` matches each due date against the ledger: a card bill against the
+payments its card received (the bank side when the card's next statement
+isn't imported), anything else by its pattern. `upcoming` lists dated
+payments with each account's running balance, starting from the ledger
+balance on the account's last imported day. It only knows what is scheduled:
+day-to-day spending and unscheduled transfers between your accounts are not
+in it.
+
 Usage:
     python scripts/recurring.py detect                       # since 12 months before the latest row
     python scripts/recurring.py detect --since 2026-01-01 --min-months 4
@@ -27,7 +35,11 @@ Usage:
         --day 25 --amount 3jt --remaining 8 --debt "Car loan"
     python scripts/recurring.py set "Phone" --amount 275rb
     python scripts/recurring.py set "Streaming" --inactive
+    python scripts/recurring.py add "Fund mortgage account" --kind transfer \\
+        --account "Bank B" --to "Mortgage Saver" --day 16 --amount 7jt
     python scripts/recurring.py list
+    python scripts/recurring.py check --months 4     # paid / late / missed per month
+    python scripts/recurring.py upcoming --days 45   # dated payments + running balances
     python scripts/recurring.py remove "Phone"
 
 Amounts take the same formats as setup.py (15000000, 15jt, 750rb, 'Rp 1.500.000').
@@ -467,6 +479,8 @@ def _values(conn, a) -> dict:
         vals["kind"] = a.kind
     if a.account is not None:
         vals["account_id"] = _get(conn, "accounts", a.account)[0] if a.account else None
+    if a.to is not None:
+        vals["to_account_id"] = _get(conn, "accounts", a.to)[0] if a.to else None
     if a.category is not None:
         vals["category_id"] = _category(conn, a.category)[0] if a.category else None
     if a.amount is not None:
@@ -495,6 +509,11 @@ def _values(conn, a) -> dict:
 
 
 def _check(item: dict) -> None:
+    if item.get("to_account_id") and item.get("kind") != "transfer":
+        raise SetupError("--to is only for --kind transfer (money moved between "
+                         "your own accounts).")
+    if item.get("to_account_id") and item.get("to_account_id") == item.get("account_id"):
+        raise SetupError("--to is the same account as --account.")
     if item["frequency"] == "semimonthly" and not item.get("due_day2"):
         raise SetupError("A semimonthly item needs --day2 (its second day of the month).")
     if item["frequency"] != "semimonthly" and item.get("due_day2"):
@@ -708,6 +727,375 @@ def list_cmd(conn, a, today: date | None = None) -> None:
 
 
 # --------------------------------------------------------------------------
+# check: was each payment made, on time, in full?
+# --------------------------------------------------------------------------
+
+# Days a payment may land after its due day before it counts as late. A card
+# bill has none: paying after the due date is what brings the late fee.
+GRACE_DAYS = 3
+# How far an amount may stray before it is flagged, by amount mode.
+AMOUNT_TOLERANCE = {"fixed": 0.05, "average": 0.35}
+
+
+@dataclass
+class Payment:
+    due: date
+    expected: int | None
+    status: str                    # ok / late / missed / pending / low / high
+    paid: int = 0
+    paid_date: date | None = None
+    days_late: int = 0
+    minimum: bool = False          # expected is a statement's minimum payment
+    paid_from: str | None = None   # matched on another account than the item's
+
+
+def _due_dates(conn, item, start: date, end: date) -> list[tuple[date, int | None, bool]]:
+    """(due date, expected amount, expected-is-a-minimum) between start and end.
+    A card bill uses its card's statements where they exist."""
+    if item["kind"] == "card_bill":
+        card = card_account_id(conn, item)
+        if card is not None:
+            rows = conn.execute(
+                "SELECT due_date, minimum_payment FROM statements WHERE account_id = ? "
+                "AND due_date BETWEEN ? AND ? ORDER BY due_date",
+                (card, start.isoformat(), end.isoformat())).fetchall()
+            if rows:
+                return [(date.fromisoformat(d), m, True) for d, m in rows]
+    return [(d, item["amount"], False) for d in occurrences(item, start, end)]
+
+
+def _windows(dues: list[date]) -> list[tuple[date, date]]:
+    """Each due date's matching window: halfway to its neighbours (15 days out
+    at the ends, 7 for dues less than three weeks apart)."""
+    out = []
+    for i, d in enumerate(dues):
+        prev_gap = (d - dues[i - 1]).days if i else None
+        next_gap = (dues[i + 1] - d).days if i + 1 < len(dues) else None
+        gap = prev_gap or next_gap or 30
+        edge = 7 if gap < 21 else 15
+        lo = d - timedelta(days=prev_gap // 2 if prev_gap else edge)
+        hi = d + timedelta(days=(next_gap - 1) // 2 if next_gap else edge)
+        out.append((lo, hi))
+    return out
+
+
+def _hits(conn, item, lo: date, hi: date) -> tuple[list, list, int | None]:
+    """Ledger rows paying `item` between lo and hi: (date, amount, account name)
+    on the item's own account, the same on other accounts, and the account
+    whose data decides 'missed'.
+
+    A card bill whose card has a ledger is matched on the card itself: a
+    payment received there (a transfer row) is the bill being paid, whichever
+    account it came from. Anything else is matched by its pattern."""
+    span = (lo.isoformat(), hi.isoformat())
+    card = card_account_id(conn, item) if item["kind"] == "card_bill" else None
+    if card is not None and conn.execute(
+            "SELECT 1 FROM transactions WHERE account_id = ? LIMIT 1", (card,)).fetchone():
+        rows = conn.execute(
+            "SELECT date, amount FROM transactions WHERE account_id = ? "
+            "AND type = 'transfer' AND date BETWEEN ? AND ?", (card, *span)).fetchall()
+        on_card = [(date.fromisoformat(d), amt, None) for d, amt in rows]
+        # The bank side, for when the card's next statement isn't imported yet.
+        own, other, _ = _pattern_hits(conn, item, span)
+        acct_name = conn.execute("SELECT name FROM accounts WHERE id=?",
+                                 (item["account_id"],)).fetchone()
+        own_name = acct_name[0] if acct_name else None
+        return on_card, [(d, a, n or own_name) for d, a, n in own] + other, card
+    if not item["match_pattern"]:
+        return [], [], None
+    own, other, _ = _pattern_hits(conn, item, span)
+    return own, other, item["account_id"]
+
+
+def _pattern_hits(conn, item, span) -> tuple[list, list, None]:
+    if not item["match_pattern"]:
+        return [], [], None
+    rows = conn.execute(
+        "SELECT t.date, t.amount, t.merchant, t.account_id, a.name FROM transactions t "
+        "LEFT JOIN accounts a ON a.id = t.account_id WHERE t.date BETWEEN ? AND ?",
+        span).fetchall()
+    own, other = [], []
+    for d, amt, merch, acct, name in rows:
+        if not matches(item["match_pattern"], merch):
+            continue
+        hit = (date.fromisoformat(d), amt, name)
+        if item["account_id"] is None or acct == item["account_id"]:
+            own.append((hit[0], amt, None))
+        else:
+            other.append(hit)
+    return own, other, None
+
+
+def payment_status(conn, item, start: date, end: date) -> list[Payment]:
+    """Each due date of `item` from start to end, matched against the ledger:
+    every matching row in the due date's window counts, so a loan posted as
+    principal + interest rows is one payment. When the item's own account has
+    nothing in a window, a match on another account is used (and named)."""
+    dues = _due_dates(conn, item, start, end)
+    if not dues:
+        return []
+    windows = _windows([d for d, _, _ in dues])
+    own, other, data_acct = _hits(conn, item, windows[0][0], windows[-1][1])
+    if not own and not other and data_acct is None and not item["match_pattern"]:
+        return []
+    data_end = conn.execute(
+        "SELECT MAX(date) FROM transactions" + (" WHERE account_id = ?" if data_acct else ""),
+        (data_acct,) if data_acct else ()).fetchone()[0]
+    data_end = date.fromisoformat(data_end) if data_end else None
+    grace = 0 if item["kind"] == "card_bill" else GRACE_DAYS
+    tol = AMOUNT_TOLERANCE.get(item["amount_mode"], 0.35)
+    out = []
+    for (due, expected, is_min), (lo, hi) in zip(dues, windows):
+        mine = sorted((d, a) for d, a, _ in own if lo <= d <= hi)
+        paid_from = None
+        if not mine:
+            alt = [(d, a, n) for d, a, n in other if lo <= d <= hi]
+            if alt:
+                item_acct = conn.execute("SELECT name FROM accounts WHERE id=?",
+                                         (item["account_id"],)).fetchone()
+                item_acct = item_acct[0] if item_acct else None
+                alt.sort(key=lambda h: (h[2] != item_acct, h[0]))
+                paid_from = alt[0][2]
+                mine = [(d, a) for d, a, n in alt if n == paid_from]
+                if paid_from == item_acct:
+                    paid_from = None    # the item's own account (bank side of a card bill)
+        if not mine:
+            settled = data_end is not None and data_end >= due + timedelta(days=grace)
+            out.append(Payment(due, expected, "missed" if settled else "pending",
+                               minimum=is_min))
+            continue
+        paid = sum(a for _, a in mine)
+        first = mine[0][0]
+        late = (first - due).days
+        status = "late" if late > grace else "ok"
+        if expected:
+            if is_min and paid < expected:
+                status = "low" if status == "ok" else "late+low"
+            elif not is_min and abs(paid - expected) > expected * tol:
+                flag = "low" if paid < expected else "high"
+                status = flag if status == "ok" else f"late+{flag}"
+        out.append(Payment(due, expected, status, paid, first, max(late, 0), is_min,
+                           paid_from))
+    return out
+
+
+def _month_back(d: date, n: int) -> date:
+    y, m = _add_months(d.year, d.month, -n)
+    return date(y, m, 1)
+
+
+def check_cmd(conn, a, today: date | None = None) -> None:
+    today = today or date.today()
+    start = _month_back(today, a.months)
+    conn.row_factory = sqlite3.Row
+    try:
+        items = conn.execute(
+            "SELECT * FROM recurring_items WHERE active = 1"
+            + (" AND name = ? COLLATE NOCASE" if a.item else "")
+            + " ORDER BY kind = 'income' DESC, due_day, name",
+            (a.item,) if a.item else ()).fetchall()
+    finally:
+        conn.row_factory = None
+    if not items:
+        raise SetupError(f"No active recurring item named {a.item!r}." if a.item
+                         else "No recurring items yet.")
+    months = []
+    y, m = start.year, start.month
+    while date(y, m, 1) <= today:
+        months.append(f"{y:04d}-{m:02d}")
+        y, m = _add_months(y, m, 1)
+    rank = {"ok": 0, "pending": 1, "high": 2, "low": 3, "late": 4, "late+high": 5,
+            "late+low": 6, "missed": 7}
+    table, details, unmatched = [], [], []
+    paid_elsewhere: set[tuple[str, str]] = set()
+    for it in items:
+        pays = payment_status(conn, it, start, today)
+        if not pays and not it["match_pattern"]:
+            unmatched.append(it["name"])
+            continue
+        cells = {}
+        for p in pays:
+            key = p.due.isoformat()[:7]
+            if key not in cells or rank[p.status] > rank[cells[key].status]:
+                cells[key] = p
+            if p.paid_from:
+                paid_elsewhere.add((it["name"], p.paid_from))
+            if p.status not in ("ok", "pending"):
+                what = f"expected {'minimum ' if p.minimum else ''}{_fmt(p.expected)}"
+                got = (f"paid {_fmt(p.paid)} on {p.paid_date}"
+                       + (f" ({p.days_late} days late)" if p.status.startswith("late")
+                          else "")
+                       if p.paid_date else "no payment found")
+                details.append(f"{it['name']}: due {p.due}, {what}, {got}")
+
+        def cell(p):
+            if p is None:
+                return ""
+            text = (p.status.replace("late", f"late {p.days_late}d")
+                    if p.status.startswith("late") else p.status)
+            return text + ("*" if p.paid_from else "")
+        table.append([it["name"]] + [cell(cells.get(mo)) for mo in months])
+    _table(["item"] + months, table)
+    if details:
+        print("\nNeeds a look:")
+        for d in details:
+            print(f"  - {d}")
+    if paid_elsewhere:
+        print("\n* paid from another account than the item's: " + "; ".join(
+            f"{n} from {acct}" for n, acct in sorted(paid_elsewhere)))
+    if unmatched:
+        print(f"\nNot checked (no --pattern): {', '.join(unmatched)}")
+    print("\nok = paid on time and in full; pending = not due yet, or the ledger "
+          "doesn't reach it; low/high = amount off; a card bill is low when below "
+          "the statement minimum.")
+
+
+# --------------------------------------------------------------------------
+# upcoming: dated payments and running balance per account
+# --------------------------------------------------------------------------
+
+@dataclass
+class Flow:
+    date: date
+    item: str
+    kind: str
+    amount: int
+    account_id: int | None         # account whose balance moves (None: not tracked)
+    sign: int                      # +1 money in, -1 money out
+    source: str
+    note: str = ""
+    to_account_id: int | None = None
+
+
+def _item_flows(conn, item, start: date, end: date) -> list[tuple[date, int | None, str]]:
+    """(date, amount, source) of an item's payments from start to end."""
+    if item["kind"] != "card_bill":
+        return [(d, item["amount"], "schedule") for d in occurrences(item, start, end)]
+    first = due_for(conn, item, start)
+    if first.date is None or first.date > end:
+        return []
+    out = [(first.date, first.amount, first.source)]
+    later = {**dict(item), "start_date": (first.date + timedelta(days=1)).isoformat()}
+    if first.bill:
+        later["due_day"] = date.fromisoformat(first.bill["due_date"]).day
+    amount = item["amount"] if item["amount"] is not None else first.amount
+    src = "estimated" if first.bill else "schedule"
+    out += [(d, amount, src) for d in occurrences(later, start, end)]
+    return out
+
+
+def forecast(conn, today: date, days: int) -> tuple[list[Flow], dict, dict]:
+    """Every scheduled payment from each account's last imported day to today +
+    days, the balances it starts from, and each account's as-of date.
+
+    Payments due between an account's last imported transaction and today are
+    included (assumed made), since the balance doesn't reflect them yet."""
+    import generate_snapshot as gs
+    balances = gs.account_balances(conn)
+    acct_types = dict(conn.execute("SELECT id, type FROM accounts"))
+    as_of = {aid: date.fromisoformat(d) for aid, d in conn.execute(
+        "SELECT account_id, MAX(date) FROM transactions WHERE account_id IS NOT NULL "
+        "GROUP BY account_id")}
+    end = today + timedelta(days=days)
+    conn.row_factory = sqlite3.Row
+    try:
+        items = conn.execute("SELECT * FROM recurring_items WHERE active = 1").fetchall()
+    finally:
+        conn.row_factory = None
+    flows: list[Flow] = []
+    for it in items:
+        acct = it["account_id"]
+        tracked = acct in balances and acct_types.get(acct) != "credit"
+        start = (as_of[acct] + timedelta(days=1)) if tracked and acct in as_of else today
+        start = min(start, today)
+        for d, amount, src in _item_flows(conn, it, start, end):
+            if amount is None:
+                continue
+            if it["kind"] == "income":
+                flows.append(Flow(d, it["name"], it["kind"], amount,
+                                  acct if tracked else None, +1, src))
+            elif acct_types.get(acct) == "credit" and it["kind"] != "card_bill":
+                flows.append(Flow(d, it["name"], it["kind"], amount, None, -1, src,
+                                  "on the card; paid with its bill"))
+            elif not tracked:
+                flows.append(Flow(d, it["name"], it["kind"], amount, None, -1, src,
+                                  "account not in the ledger"))
+            else:
+                to = it["to_account_id"] if it["kind"] == "transfer" else None
+                flows.append(Flow(d, it["name"], it["kind"], amount, acct, -1, src,
+                                  to_account_id=to if to in balances else None))
+    flows.sort(key=lambda f: (f.date, -f.sign, f.item))
+    return flows, balances, as_of
+
+
+def upcoming_cmd(conn, a, today: date | None = None) -> None:
+    today = today or date.today()
+    flows, balances, as_of = forecast(conn, today, a.days)
+    names = dict(conn.execute("SELECT id, name FROM accounts"))
+    only = _get(conn, "accounts", a.account)[0] if a.account else None
+    running = dict(balances)
+    lowest: dict[int, tuple[int, date]] = {}
+    totals = defaultdict(lambda: [0, 0])           # account -> [in, out]
+    table = []
+    marks = {"schedule": "", "statement": " (stmt)", "estimated": " (est.)"}
+    touched = set()
+
+    def move(acct, delta, d):
+        if acct not in lowest:
+            lowest[acct] = (running[acct], as_of.get(acct, today))
+        running[acct] += delta
+        totals[acct][0 if delta > 0 else 1] += abs(delta)
+        touched.add(acct)
+        if acct not in lowest or running[acct] < lowest[acct][0]:
+            lowest[acct] = (running[acct], d)
+
+    for f in flows:
+        legs = []
+        if f.account_id is not None:
+            move(f.account_id, f.sign * f.amount, f.date)
+            legs.append(f.account_id)
+        if f.to_account_id is not None:
+            move(f.to_account_id, f.amount, f.date)
+            legs.append(f.to_account_id)
+        if only is not None and only not in legs:
+            continue
+        acct = f.account_id if only is None or f.account_id == only else f.to_account_id
+        bal = _fmt(running[acct]) if acct is not None else "-"
+        when = f"{f.date}{marks[f.source]}" + (" *" if f.date < today else "")
+        where = names.get(acct, "-") if acct is not None else "-"
+        if f.to_account_id is not None and only is None:
+            where += f" -> {names[f.to_account_id]}"
+        flag = f.note or ("BELOW ZERO" if acct is not None and running[acct] < 0 else "")
+        table.append((when, f.item, f.kind, where,
+                      f"{'+' if f.sign > 0 else '-'}{f.amount:,}", bal, flag))
+    if not table:
+        print(f"Nothing scheduled in the next {a.days} days.")
+        return
+    _table(["date", "item", "kind", "account", "amount", "balance", ""], table, {4, 5})
+    print("\n* due after the account's last imported transaction, before today: "
+          "assumed paid. (stmt)/(est.): from the card statement / estimated from it.")
+    print("\nBy account (balance from the ledger, as of its last imported day):")
+    rows = []
+    for acct in sorted(touched, key=lambda x: names[x]):
+        if only is not None and acct != only:
+            continue
+        low, low_d = lowest[acct]
+        rows.append((names[acct], as_of.get(acct, "-"), _fmt(balances[acct]),
+                     _fmt(totals[acct][0]), _fmt(totals[acct][1]), _fmt(running[acct]),
+                     f"{_fmt(low)} on {low_d}" + ("  SHORT" if low < 0 else "")))
+    _table(["account", "as of", "start", "in", "out", "end", "lowest"], rows, {2, 3, 4, 5})
+    off = defaultdict(int)
+    for f in flows:
+        if f.account_id is None and f.sign < 0:
+            off[f.note] += f.amount
+    if off and only is None:
+        print("\nNot in any balance: " + "; ".join(
+            f"{_fmt(v)} {k}" for k, v in sorted(off.items())) + ".")
+    print("\nTransfers between your own accounts are only in the forecast if they are "
+          "scheduled (--kind transfer --to ACCOUNT).")
+
+
+# --------------------------------------------------------------------------
 # CLI
 # --------------------------------------------------------------------------
 
@@ -738,6 +1126,7 @@ def build_parser() -> argparse.ArgumentParser:
         c.add_argument("--kind", choices=KINDS)
         c.add_argument("--account", help="Account the money leaves (or lands in); "
                        "for a charge billed to a card, the card")
+        c.add_argument("--to", help="Transfer: the account the money lands in")
         c.add_argument("--category", help="Category name or id")
         c.add_argument("--amount", help="Expected amount per payment")
         c.add_argument("--mode", choices=MODES, help="fixed, average (varies: amount is "
@@ -765,6 +1154,17 @@ def build_parser() -> argparse.ArgumentParser:
     c = sub.add_parser("remove", help="Delete a recurring item")
     c.set_defaults(fn=remove_cmd)
     c.add_argument("name")
+
+    c = sub.add_parser("check", help="Was each payment made, on time and in full?")
+    c.set_defaults(fn=check_cmd)
+    c.add_argument("--months", type=int, default=4, help="Months back to check (default 4)")
+    c.add_argument("--item", help="Only this item")
+
+    c = sub.add_parser("upcoming", help="Payments due soon, with the running balance "
+                       "of each account")
+    c.set_defaults(fn=upcoming_cmd)
+    c.add_argument("--days", type=int, default=45, help="Days ahead (default 45)")
+    c.add_argument("--account", help="Only payments that move this account")
 
     c = sub.add_parser("list", help="List recurring items with their next due date")
     c.set_defaults(fn=list_cmd)

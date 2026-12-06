@@ -212,6 +212,7 @@ CREATE TABLE IF NOT EXISTS recurring_items (
                           CHECK (kind IN ('income', 'bill', 'subscription', 'loan',
                                           'card_bill', 'transfer')),
     account_id    INTEGER REFERENCES accounts(id) ON DELETE SET NULL,
+    to_account_id INTEGER REFERENCES accounts(id) ON DELETE SET NULL,  -- transfer: where it lands
     category_id   INTEGER REFERENCES categories(id) ON DELETE SET NULL,
     amount        INTEGER,                -- expected amount per payment, IDR
     amount_mode   TEXT    NOT NULL DEFAULT 'fixed'
