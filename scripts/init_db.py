@@ -192,7 +192,12 @@ CREATE TABLE IF NOT EXISTS statements (
     period_start TEXT,
     period_end   TEXT,
     row_count    INTEGER,
-    ingested_at  TEXT    NOT NULL DEFAULT (datetime('now'))
+    ingested_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+    -- Card statements only, from the header (see recurring.py card bills):
+    statement_date  TEXT,                    -- the day the statement closed
+    due_date        TEXT,                    -- pay by this day
+    balance_due     INTEGER,                 -- new balance / total due, rupiah
+    minimum_payment INTEGER                  -- rupiah
 );
 
 -- Payments and income that repeat on a schedule (bills, subscriptions, loan

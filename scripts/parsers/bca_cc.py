@@ -128,6 +128,13 @@ def summary(text: str) -> dict:
     return out
 
 
+def bill(text: str) -> dict:
+    """Statement/due date, balance due and minimum payment, in rupiah."""
+    s = summary(text)
+    return {"statement_date": s["statement_date"], "due_date": s["due_date"],
+            "balance_due": s["new_balance"], "minimum_payment": s["minimum_payment"]}
+
+
 def reconcile(text: str, rows: list[dict] | None = None) -> dict:
     """Check previous balance + charges - credits == new balance."""
     rows = parse(text) if rows is None else rows

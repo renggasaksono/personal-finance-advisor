@@ -292,3 +292,96 @@ def test_needs_migration(tmp_path):
     c.close()
     with pytest.raises(SetupError, match="migrate.py"):
         _run(path, "list")
+
+
+# --------------------------------------------------------------------------
+# card bills follow the imported statements
+# --------------------------------------------------------------------------
+
+def _bill_setup(conn):
+    _setup(conn)
+    conn.execute("INSERT INTO debts (id, name, current_balance) VALUES (2, 'Card A', 5000000)")
+    conn.executemany(
+        "INSERT INTO statements (file_hash, account_id, statement_date, due_date, "
+        "balance_due, minimum_payment) VALUES (?,?,?,?,?,?)",
+        [("h1", 2, "2026-10-22", "2026-11-08", 4_000_000, 200_000),
+         ("h2", 2, "2026-11-22", "2026-12-08", 4_500_000, 225_000)])
+    conn.commit()
+
+
+def _bill_item(conn, **kw):
+    item = {"kind": "card_bill", "account_id": 1, "debt_id": 2, "amount": 1_000_000,
+            "amount_mode": "average", "frequency": "monthly", "due_day": 12}
+    item.update(kw)
+    return item
+
+
+def test_card_account_from_account_or_debt(conn):
+    _bill_setup(conn)
+    assert rc.card_account_id(conn, _bill_item(conn)) == 2                  # via debt name
+    assert rc.card_account_id(conn, _bill_item(conn, account_id=2, debt_id=None)) == 2
+    assert rc.card_account_id(conn, _bill_item(conn, debt_id=None)) is None   # bank, no debt
+
+
+def test_due_for_uses_latest_statement(conn):
+    _bill_setup(conn)
+    due = rc.due_for(conn, _bill_item(conn), date(2026, 12, 6))
+    assert (due.date, due.amount, due.source) == (date(2026, 12, 8), 1_000_000, "statement")
+    due = rc.due_for(conn, _bill_item(conn, amount_mode="statement"), date(2026, 12, 6))
+    assert due.amount == 225_000                                            # the minimum
+
+
+def test_due_for_estimates_after_the_due_date(conn):
+    _bill_setup(conn)
+    due = rc.due_for(conn, _bill_item(conn), date(2026, 12, 20))
+    assert (due.date, due.source) == (date(2027, 1, 8), "estimated")       # statement's day
+
+
+def test_due_for_without_statement_uses_schedule(conn):
+    _bill_setup(conn)
+    due = rc.due_for(conn, _bill_item(conn, debt_id=None), date(2026, 12, 6))
+    assert (due.date, due.amount, due.source) == (date(2026, 12, 12), 1_000_000, "schedule")
+    other = {"kind": "bill", "frequency": "monthly", "due_day": 3, "amount": 5}
+    assert rc.due_for(conn, other, date(2026, 12, 6)).date == date(2027, 1, 3)
+
+
+def test_list_shows_statement_and_hints(conn, db_path, capsys, monkeypatch):
+    _bill_setup(conn)
+    monkeypatch.setattr(rc, "date", type("D", (date,), {"today": staticmethod(
+        lambda: date(2026, 12, 6))}))
+    _run(db_path, "add", "Card A bill", "--kind", "card_bill", "--account", "Bank A",
+         "--day", "12", "--amount", "150rb", "--mode", "average", "--debt", "Card A")
+    capsys.readouterr()
+    _run(db_path, "list")
+    out = capsys.readouterr().out
+    assert "2026-12-08 (stmt)" in out
+    assert "statement closed 2026-11-22, due 2026-12-08, balance 4,500,000" in out
+    assert "--day 8" in out                         # item day disagrees with statement
+    assert "below the minimum" in out               # 150k planned, 225k minimum
+    assert "--balance 4500000" in out               # debts row is stale
+
+
+def test_migrate_adds_bill_columns(tmp_path, monkeypatch):
+    import init_db
+    import migrate
+    path = tmp_path / "old.db"
+    c = init_db.connect(path)
+    init_db.create_schema(c)
+    # The statements table as it was before the bill columns (built directly:
+    # older SQLite can't DROP COLUMN from a table whose SQL has comments).
+    c.executescript("""
+        DROP TABLE statements;
+        CREATE TABLE statements (
+            id INTEGER PRIMARY KEY, file_hash TEXT NOT NULL UNIQUE, file_name TEXT,
+            source_type TEXT, account_id INTEGER REFERENCES accounts(id),
+            period_start TEXT, period_end TEXT, row_count INTEGER,
+            ingested_at TEXT NOT NULL DEFAULT (datetime('now')));
+    """)
+    c.commit()
+    c.close()
+    monkeypatch.setattr("sys.argv", ["migrate.py", "--db", str(path)])
+    migrate.main()
+    c = init_db.connect(path)
+    cols = {r[1] for r in c.execute("PRAGMA table_info(statements)")}
+    c.close()
+    assert {"statement_date", "due_date", "balance_due", "minimum_payment"} <= cols

@@ -10,6 +10,12 @@ review them and run the ones you want.
 A charge billed to a credit card names the card as its account: it becomes
 cash out only when the card bill is paid (the card_bill item of that card).
 
+A card_bill item follows its card's latest imported statement (statements.
+due_date, balance_due, minimum_payment): the card is the item's account if
+that is a card, else the card account named like the item's debt. `list`
+then shows the statement's due date and, with --mode statement, its minimum
+payment, and flags a due day or debt balance that disagrees with it.
+
 Usage:
     python scripts/recurring.py detect                       # since 12 months before the latest row
     python scripts/recurring.py detect --since 2026-01-01 --min-months 4
@@ -558,6 +564,103 @@ def remove_cmd(conn, a) -> None:
     print(f"Removed {row['name']!r}.")
 
 
+# --------------------------------------------------------------------------
+# Card bills: dates and amounts from the imported statements
+# --------------------------------------------------------------------------
+
+@dataclass
+class Due:
+    """The next payment of an item: when, how much, and where that came from.
+    source: 'schedule' (the item's own day and amount), 'statement' (the latest
+    card statement's due date) or 'estimated' (that statement is already due
+    and the next one isn't imported: its due day, carried a month on)."""
+    date: date | None
+    amount: int | None
+    source: str = "schedule"
+    bill: dict | None = None
+
+
+def card_account_id(conn, item) -> int | None:
+    """The card a card_bill item pays: its own account if that is a card, else
+    the card account named like its debt (the debts-row convention)."""
+    acct = _g(item, "account_id")
+    if acct is not None:
+        row = conn.execute("SELECT type FROM accounts WHERE id=?", (acct,)).fetchone()
+        if row and row[0] == "credit":
+            return acct
+    if _g(item, "debt_id") is not None:
+        row = conn.execute(
+            "SELECT a.id FROM debts d JOIN accounts a ON a.name = d.name COLLATE NOCASE "
+            "WHERE d.id = ? AND a.type = 'credit'", (item["debt_id"],)).fetchone()
+        if row:
+            return row[0]
+    return None
+
+
+def latest_bill(conn, card_id: int) -> dict | None:
+    row = conn.execute(
+        "SELECT statement_date, due_date, balance_due, minimum_payment FROM statements "
+        "WHERE account_id = ? AND due_date IS NOT NULL "
+        "ORDER BY due_date DESC LIMIT 1", (card_id,)).fetchone()
+    if row is None:
+        return None
+    return dict(zip(("statement_date", "due_date", "balance_due", "minimum_payment"), row))
+
+
+def due_for(conn, item, today: date) -> Due:
+    """Next payment of an item. A card bill follows its card's latest statement;
+    with amount mode 'statement' its amount is that statement's minimum."""
+    amount = _g(item, "amount")
+    if _g(item, "kind") != "card_bill":
+        return Due(next_due(item, today), amount)
+    card = card_account_id(conn, item)
+    bill = latest_bill(conn, card) if card is not None else None
+    if bill is None:
+        return Due(next_due(item, today), amount)
+    due = date.fromisoformat(bill["due_date"])
+    use_minimum = _g(item, "amount_mode") == "statement" or amount is None
+    if due >= today:
+        return Due(due, bill["minimum_payment"] if use_minimum else amount, "statement", bill)
+    projected = next_due({**dict(item), "due_day": due.day,
+                          "start_date": (due + timedelta(days=1)).isoformat()}, today)
+    return Due(projected, amount if amount is not None else bill["minimum_payment"],
+               "estimated", bill)
+
+
+def _card_notes(conn, rows, today: date) -> list[str]:
+    notes = []
+    for r in rows:
+        if r["kind"] != "card_bill" or not r["active"]:
+            continue
+        due = due_for(conn, r, today)
+        b = due.bill
+        if b is None:
+            notes.append(f"{r['name']}: no imported statement with a due date "
+                         "(ingest_pdf.py --backfill fills older ones).")
+            continue
+        line = (f"{r['name']}: statement closed {b['statement_date'] or '-'}, due "
+                f"{b['due_date']}, balance {_fmt(b['balance_due'])}, "
+                f"minimum {_fmt(b['minimum_payment'])}")
+        stmt_day = int(b["due_date"][8:10])
+        if stmt_day != r["due_day"]:
+            line += (f". The statement is due on day {stmt_day}, this item on day "
+                     f"{r['due_day']}: recurring.py set {shlex.quote(r['name'])} "
+                     f"--day {stmt_day}")
+        if due.source == "estimated":
+            line += ". That due date has passed; the next statement isn't imported yet"
+        if (b["minimum_payment"] and due.amount is not None
+                and due.amount < b["minimum_payment"]):
+            line += f". Planned {_fmt(due.amount)} is below the minimum"
+        if r["debt_id"] is not None and b["balance_due"] is not None:
+            debt = conn.execute("SELECT name, current_balance FROM debts WHERE id=?",
+                                (r["debt_id"],)).fetchone()
+            if debt and debt[1] != b["balance_due"]:
+                line += (f". Debt {debt[0]!r} says {_fmt(debt[1])}: setup.py debt set "
+                         f"{shlex.quote(debt[0])} --balance {b['balance_due']}")
+        notes.append(line + ".")
+    return notes
+
+
 def list_cmd(conn, a, today: date | None = None) -> None:
     today = today or date.today()
     conn.row_factory = sqlite3.Row
@@ -574,15 +677,18 @@ def list_cmd(conn, a, today: date | None = None) -> None:
         return
     table = []
     totals = defaultdict(float)
+    marks = {"schedule": "", "statement": " (stmt)", "estimated": " (est.)"}
     for r in rows:
-        nd = next_due(r, today) if r["active"] else None
+        due = due_for(conn, r, today) if r["active"] else Due(None, r["amount"])
         ended = r["end_date"] and r["end_date"] < today.isoformat()
         day = f"{r['due_day']}/{r['due_day2']}" if r["due_day2"] else str(r["due_day"])
+        when = (f"{due.date}{marks[due.source]}" if due.date
+                else ("ended" if ended else "-"))
         table.append((r["name"], r["kind"], r["account"] or "-", r["frequency"], day,
-                      _fmt(r["amount"]), r["amount_mode"], nd or ("ended" if ended else "-"),
+                      _fmt(due.amount), r["amount_mode"], when,
                       r["end_date"] or "-", "" if r["active"] else "inactive"))
-        if r["active"] and nd and r["amount"]:
-            monthly = r["amount"] * _PER_MONTH[r["frequency"]]
+        if r["active"] and due.date and due.amount:
+            monthly = due.amount * _PER_MONTH[r["frequency"]]
             if r["kind"] == "income":
                 totals["in"] += monthly
             elif r["account_type"] == "credit" and r["kind"] != "card_bill":
@@ -594,6 +700,11 @@ def list_cmd(conn, a, today: date | None = None) -> None:
     print(f"\nPer month: income {totals['in']:,.0f}; paid from bank/e-wallet "
           f"{totals['out']:,.0f}; charged to cards {totals['card']:,.0f} "
           "(paid through the card bills).")
+    notes = _card_notes(conn, rows, today)
+    if notes:
+        print("\nCard bills (from the latest imported statement):")
+        for n in notes:
+            print(f"  - {n}")
 
 
 # --------------------------------------------------------------------------
@@ -630,7 +741,8 @@ def build_parser() -> argparse.ArgumentParser:
         c.add_argument("--category", help="Category name or id")
         c.add_argument("--amount", help="Expected amount per payment")
         c.add_argument("--mode", choices=MODES, help="fixed, average (varies: amount is "
-                       "a typical value) or statement (card bill: from the statement)")
+                       "a typical value) or statement (card bill: the latest statement's "
+                       "minimum payment)")
         c.add_argument("--frequency", choices=FREQUENCIES)
         c.add_argument("--day", type=int, help="Due day of the month (31 = month end)")
         c.add_argument("--day2", type=int, help="Second due day (semimonthly)")

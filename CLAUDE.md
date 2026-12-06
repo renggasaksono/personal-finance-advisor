@@ -141,7 +141,10 @@ empty goals/budgets are the usual "what's missing" answer.
 - `scripts/recurring.py`: recurring payments/income (`recurring_items`). `detect`
   only reads; `add` is a DB write, so confirm the items with the user first. A
   charge billed to a card names the card as its account (it is paid through the
-  card bill). Needs `migrate.py` on an existing DB.
+  card bill). Needs `migrate.py` on an existing DB. Card bills take their due
+  date and minimum from the card's latest statement (`statements.due_date`,
+  `balance_due`, `minimum_payment`, filled at import). For statements imported
+  before that: `ingest_pdf.py data/archive/<card> --backfill` (dry run first).
 
 ## GitHub workflow
 
