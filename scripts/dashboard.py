@@ -29,6 +29,12 @@ from init_db import DEFAULT_DB  # noqa: E402
 
 PAGE = Path(__file__).resolve().parent / "dashboard.html"
 MAX_ROWS = 2000
+# Sortable columns: ?sort=<key>&dir=asc|desc. Whitelisted, never interpolated from input.
+SORT_COLUMNS = {
+    "date": "t.date", "merchant": "t.merchant COLLATE NOCASE",
+    "category": "COALESCE(c.name, '') COLLATE NOCASE", "account": "COALESCE(a.name, '') COLLATE NOCASE",
+    "type": "t.type", "amount": "t.amount",
+}
 
 
 def connect_ro(db: Path) -> sqlite3.Connection:
@@ -110,7 +116,10 @@ def transactions(conn: sqlite3.Connection, params: dict[str, str]) -> dict:
            "FROM transactions t LEFT JOIN categories c ON c.id=t.category_id "
            "LEFT JOIN accounts a ON a.id=t.account_id"
            + (" WHERE " + " AND ".join(where) if where else ""))
-    rows = [dict(r) for r in conn.execute(sql + " ORDER BY t.date DESC, t.id DESC", args)]
+    col = SORT_COLUMNS.get(params.get("sort", ""), "t.date")
+    direction = "ASC" if params.get("dir") == "asc" else "DESC"
+    order = f" ORDER BY {col} {direction}, t.date DESC, t.id DESC"
+    rows = [dict(r) for r in conn.execute(sql + order, args)]
     totals = {k: sum(r["amount"] for r in rows if r["type"] == k)
               for k in ("income", "expense", "transfer")}
     return {"rows": rows[:MAX_ROWS], "count": len(rows), "truncated": len(rows) > MAX_ROWS,

@@ -126,3 +126,17 @@ def test_meta_lists_assets_with_linked_debt(seeded_db_path, seeded_conn):
     assert by_name["Motor Contoh"]["linked_debt"] == 0
     assert m["assets_total"] == sum(a["current_est_value"] for a in m["assets"])
     assert m["assets"][0]["current_est_value"] >= m["assets"][-1]["current_est_value"]
+
+
+def test_transactions_sort(server):
+    port, _ = server
+    d = json.loads(_get(port, "/api/transactions?sort=amount&dir=asc")[2])
+    amounts = [r["amount"] for r in d["rows"]]
+    assert amounts == sorted(amounts)
+    d = json.loads(_get(port, "/api/transactions?sort=merchant&dir=desc")[2])
+    names = [(r["merchant"] or "").lower() for r in d["rows"]]
+    assert names == sorted(names, reverse=True)
+    # Unknown keys fall back to newest first instead of reaching the SQL.
+    d = json.loads(_get(port, "/api/transactions?sort=t.id;DROP&dir=x")[2])
+    dates = [r["date"] for r in d["rows"]]
+    assert dates == sorted(dates, reverse=True)
