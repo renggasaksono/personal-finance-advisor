@@ -165,12 +165,18 @@ income nor spending. The PDF parser marks these automatically:
   Phone-credit top-ups (`TOP UP PULSA`) stay spending.
 - transfers to or from your own name (or a household member's), once the names
   are in the profile: `setup.py profile set owner_names "Name One, Name Two"`.
+  On BCA lines the name must be the recipient (the last ` / ` part): a payment
+  to someone else whose note mentions you stays spending.
 - transfers whose line never names you, such as a payment into another bank's
   top-up virtual account (`.../FTFVA/... 12345/SOMEBANK / ...`): list a
   fragment that identifies them with
   `setup.py profile set own_account_refs "12345/SOMEBANK"` (comma-separated).
   Only lines that are already bank transfers match, and the money still
   leaves the bank balance.
+- not top-ups to someone else's wallet: a GoPay top-up to a family member's
+  phone number names GoPay but isn't your tracked GoPay account. List those
+  numbers with `setup.py profile set untracked_wallet_refs "0812..."` and the
+  top-up stays spending.
 
 Without this, importing both a bank and a card statement counted the card bill
 as spending on top of the card charges it pays for. Rows imported before this

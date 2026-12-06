@@ -137,3 +137,38 @@ def test_time_deposit_is_transfer(line, expected):
 def test_bank_direction(line, sign):
     from classify import bank_direction
     assert bank_direction(line) == sign
+
+
+# BCA puts a free-text note before the recipient, the last ' / ' segment.
+NOTE_NAMES_OWNER = ("TRSF E-BANKING DB / 1611/FTSCY/WS00001 / 290000.00 / "
+                    "Budi Santoso jersey / ANI WIJAYA")
+TO_OWNER_WITH_NOTE = ("TRSF E-BANKING DB / 1611/FTSCY/WS00001 / 500000.00 / "
+                      "uang belanja / BUDI SANTOSO")
+
+
+def test_owner_name_in_the_note_only_is_spending():
+    assert classify_direction(NOTE_NAMES_OWNER, "bank", TRACKS_ALL) == "expense"
+
+
+def test_owner_as_recipient_is_a_transfer():
+    assert classify_direction(TO_OWNER_WITH_NOTE, "bank", TRACKS_ALL) == "transfer"
+
+
+GOPAY_TO_OTHER = "TRSF E-BANKING DB / 2609/FTFVA/WS00001 / 70001/GOPAY TOPUP / 081200000000"
+GOPAY_TO_MINE = "TRSF E-BANKING DB / 2609/FTFVA/WS00001 / 70001/GOPAY TOPUP / 081299999999"
+NOT_MY_GOPAY = Context(has_credit_account=True, ewallets=frozenset({"gopay"}),
+                       untracked_wallet_refs=("081200000000",))
+
+
+def test_topup_to_an_untracked_wallet_is_spending():
+    assert classify_direction(GOPAY_TO_OTHER, "bank", NOT_MY_GOPAY) == "expense"
+    assert classify_direction(GOPAY_TO_MINE, "bank", NOT_MY_GOPAY) == "transfer"
+
+
+def test_load_context_reads_untracked_wallet_refs(seeded_conn):
+    seeded_conn.execute("INSERT INTO family_profile (key, value) VALUES "
+                        "('untracked_wallet_refs', ' 081200000000 ')")
+    ctx = load_context(seeded_conn)
+    assert ctx.untracked_wallet_refs == ("081200000000",)
+    assert not is_transfer(GOPAY_TO_OTHER, "bank", ctx)
+    assert is_transfer(GOPAY_TO_MINE, "bank", ctx)
