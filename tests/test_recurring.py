@@ -367,11 +367,15 @@ def test_migrate_adds_bill_columns(tmp_path, monkeypatch):
     path = tmp_path / "old.db"
     c = init_db.connect(path)
     init_db.create_schema(c)
+    # The statements table as it was before the bill columns (built directly:
+    # older SQLite can't DROP COLUMN from a table whose SQL has comments).
     c.executescript("""
-        ALTER TABLE statements DROP COLUMN statement_date;
-        ALTER TABLE statements DROP COLUMN due_date;
-        ALTER TABLE statements DROP COLUMN balance_due;
-        ALTER TABLE statements DROP COLUMN minimum_payment;
+        DROP TABLE statements;
+        CREATE TABLE statements (
+            id INTEGER PRIMARY KEY, file_hash TEXT NOT NULL UNIQUE, file_name TEXT,
+            source_type TEXT, account_id INTEGER REFERENCES accounts(id),
+            period_start TEXT, period_end TEXT, row_count INTEGER,
+            ingested_at TEXT NOT NULL DEFAULT (datetime('now')));
     """)
     c.commit()
     c.close()
