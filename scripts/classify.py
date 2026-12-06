@@ -20,6 +20,11 @@ virtual account ('.../FTFVA/... 12345/SOMEBANK / ...') and only the VA code
 says whose account it is. List such fragments in the profile's
 `own_account_refs` (comma-separated, case-insensitive) and a transfer line
 containing one is treated like an own-name transfer.
+
+The reverse happens with e-wallets: a top-up to a GoPay account that is not
+the one you import (a family member's, identified by the phone number on the
+line) names a wallet brand you track but is still spending. List those
+fragments in `untracked_wallet_refs` and such a top-up stays an expense.
 """
 from __future__ import annotations
 
@@ -89,12 +94,16 @@ class Context:
     ewallets: frozenset[str] | None = None        # wallet keys; None = any
     owner_names: tuple[str, ...] = ()
     own_account_refs: tuple[str, ...] = ()         # e.g. a top-up VA code
+    untracked_wallet_refs: tuple[str, ...] = ()    # someone else's wallet id
     tracks_rental: bool = True                     # operator statements imported
 
     def tracks_wallet(self, line: str) -> bool:
         found = {_wallet_key(m) for m in _EWALLET_RE.findall(line)}
         if not found:
             return False
+        low = re.sub(r"\s+", " ", line.lower())
+        if any(r in low for r in self.untracked_wallet_refs):
+            return False                  # a wallet of the same brand that isn't yours
         if self.ewallets is None:
             return True
         return any(f in w or w in f for f in found for w in self.ewallets)
@@ -104,9 +113,18 @@ class Context:
         return any(n in low for n in self.owner_names)
 
     def mentions_own_account(self, line: str) -> bool:
-        """The line names you, or carries one of your own-account references."""
+        """The line's recipient is you, or the line carries one of your
+        own-account references.
+
+        Bank transfer lines put a free-text note before the recipient, who is
+        the last ' / ' segment ('TRSF E-BANKING DB / ... / <note> / <name>').
+        A note may mention you ('jersey for <owner>') while the money goes to
+        someone else, so names are matched only in that last segment.
+        """
         low = re.sub(r"\s+", " ", line.lower())
-        return self.mentions_owner(line) or any(r in low for r in self.own_account_refs)
+        recipient = low.rsplit(" / ", 1)[-1]
+        return (any(n in recipient for n in self.owner_names)
+                or any(r in low for r in self.own_account_refs))
 
 
 def _profile_list(conn: sqlite3.Connection, key: str) -> tuple[str, ...]:
@@ -129,6 +147,7 @@ def load_context(conn: sqlite3.Connection) -> Context:
         ewallets=frozenset(wallets),
         owner_names=owners,
         own_account_refs=_profile_list(conn, "own_account_refs"),
+        untracked_wallet_refs=_profile_list(conn, "untracked_wallet_refs"),
         tracks_rental=rental,
     )
 
