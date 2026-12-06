@@ -97,8 +97,12 @@ def properties(conn: sqlite3.Connection) -> dict:
 
 def transactions(conn: sqlite3.Connection, params: dict[str, str]) -> dict:
     where, args = [], []
-    if params.get("month"):
-        where.append("substr(t.date,1,7)=?"); args.append(params["month"])
+    month = params.get("month", "")
+    if ".." in month:                       # "2026-03..2026-11": a range of months
+        lo, hi = month.split("..", 1)
+        where.append("substr(t.date,1,7) BETWEEN ? AND ?"); args += [lo, hi]
+    elif month:
+        where.append("substr(t.date,1,7)=?"); args.append(month)
     if params.get("account"):
         where.append("a.name=?"); args.append(params["account"])
     if params.get("type"):

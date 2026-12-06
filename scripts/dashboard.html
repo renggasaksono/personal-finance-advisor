@@ -131,7 +131,14 @@ td.muted { color: var(--text-muted); }
 
   <section id="tab-overview">
     <div class="controls">
-      <label class="ctl">Month <select id="ov-month"></select></label>
+      <label class="ctl">Range <select id="ov-preset">
+        <option value="1">Latest month</option><option value="3">Last 3 months</option>
+        <option value="6">Last 6 months</option><option value="12" selected>Last 12 months</option>
+        <option value="ytd">This year</option><option value="all">All months</option>
+        <option value="">Custom</option></select></label>
+      <label class="ctl">From <select id="ov-from"></select></label>
+      <label class="ctl">To <select id="ov-to"></select></label>
+      <span class="note" id="ov-range-note" style="margin:0 0 8px"></span>
     </div>
     <div class="tiles" id="tiles"></div>
     <div class="grid2">
@@ -383,53 +390,105 @@ function renderOverview() {
   if (!OV) return;
   const months = OV.months;
   if (!months.length) { $("#tiles").innerHTML = `<p class="empty">No transactions yet. Import a statement first.</p>`; return; }
-  const sel = $("#ov-month").value || months[months.length - 1].month;
-  const snap = months.find(s => s.month === sel);
-  const rate = snap.savings_rate == null ? "–" : (snap.savings_rate * 100).toFixed(1).replace(".", ",") + "%";
+  let from = $("#ov-from").value, to = $("#ov-to").value;
+  if (from > to) [from, to] = [to, from];
+  const range = months.filter(s => s.month >= from && s.month <= to);
+  if (!range.length) { $("#tiles").innerHTML = `<p class="empty">No data in this range.</p>`; return; }
+  const n = range.length, first = range[0], last = range[n - 1];
+  const label = n === 1 ? monthLabel(first.month) : monthLabel(first.month) + " – " + monthLabel(last.month);
+  const sum = k => range.reduce((t, s) => t + s[k], 0);
+  const income = sum("total_income"), expense = sum("total_expense"), saved = sum("total_savings");
+  const estimated = range.filter(s => s.income_basis !== "actual").length;
+  const rate = income ? (saved / income * 100).toFixed(1).replace(".", ",") + "%" : "–";
+  const before = months[months.indexOf(first) - 1];          // net worth going into the range
+  const delta = last.net_worth - (before ? before.net_worth : first.net_worth);
+  const incomeNote = n === 1
+    ? (first.income_basis === "actual" ? "From imported statements"
+      : first.income_basis === "baseline+rental" ? "Baseline from profile + rental statements" : "Baseline from profile (no income rows)")
+    : `Avg ${fmt(income / n)} / month` + (estimated ? ` · ${estimated} of ${n} months estimated` : "");
   $("#tiles").innerHTML = [
-    ["Income", fmt(snap.total_income), snap.income_basis === "actual" ? "From imported statements"
-      : snap.income_basis === "baseline+rental" ? "Baseline from profile + rental statements" : "Baseline from profile (no income rows)"],
-    ["Spending", fmt(snap.total_expense), "Excludes transfers"],
-    ["Saved", fmt(snap.total_savings), "Savings rate " + rate],
-    ["Net worth", fmt(snap.net_worth), "At end of " + monthLabel(snap.month)],
+    ["Income", fmt(income), incomeNote],
+    ["Spending", fmt(expense), n === 1 ? "Excludes transfers" : `Avg ${fmt(expense / n)} / month · excludes transfers`],
+    ["Saved", fmt(saved), "Savings rate " + rate],
+    ["Net worth", fmt(last.net_worth), "At end of " + monthLabel(last.month) +
+      (n > 1 ? ` · ${delta >= 0 ? "+" : ""}${fmt(delta)} since ${before ? "end of " + monthLabel(before.month) : monthLabel(first.month)}` : "")],
   ].map(([k, v, s]) => `<div class="tile"><div class="k">${k}</div><div class="v">${v}</div><div class="s">${esc(s)}</div></div>`).join("");
+  $("#ov-range-note").textContent = n === 1 ? "" : `${n} months with data` + (estimated ? "; months without income rows use the baseline from your profile." : ".");
 
-  const labels = months.map(s => s.month);
-  const inc = { name: "Income", color: css("--series-1"), values: months.map(s => s.total_income),
-    note: i => months[i].income_basis === "baseline" ? " (baseline, no income rows)" : months[i].income_basis === "baseline+rental" ? " (baseline + rental)" : "" };
-  const exp = { name: "Spending", color: css("--series-2"), values: months.map(s => s.total_expense) };
+  // Charts show the range; a single month shows the 12 months up to it for context.
+  const chart = n > 1 ? range : months.filter(s => s.month <= last.month).slice(-12);
+  const labels = chart.map(s => s.month);
+  const inc = { name: "Income", color: css("--series-1"), values: chart.map(s => s.total_income),
+    note: i => chart[i].income_basis === "baseline" ? " (baseline, no income rows)" : chart[i].income_basis === "baseline+rental" ? " (baseline + rental)" : "" };
+  const exp = { name: "Spending", color: css("--series-2"), values: chart.map(s => s.total_expense) };
   $("#lg-flow").innerHTML = [inc, exp].map(s => `<span><i style="background:${s.color}"></i>${s.name}</span>`).join("");
   groupedBars($("#ch-flow"), labels, [inc, exp]);
   $("#tb-flow").innerHTML = table(["Month", "Income", "Spending", "Saved"],
-    months.map(s => [monthLabel(s.month), fmt(s.total_income) + (s.income_basis === "baseline" ? " (baseline)" : s.income_basis === "baseline+rental" ? " (baseline + rental)" : ""), fmt(s.total_expense), fmt(s.total_savings)]));
-  lineChart($("#ch-nw"), labels, months.map(s => s.net_worth), css("--series-1"), "Net worth");
-  $("#tb-nw").innerHTML = table(["Month", "Net worth"], months.map(s => [monthLabel(s.month), fmt(s.net_worth)]));
+    chart.map(s => [monthLabel(s.month), fmt(s.total_income) + (s.income_basis === "baseline" ? " (baseline)" : s.income_basis === "baseline+rental" ? " (baseline + rental)" : ""), fmt(s.total_expense), fmt(s.total_savings)]));
+  lineChart($("#ch-nw"), labels, chart.map(s => s.net_worth), css("--series-1"), "Net worth");
+  $("#tb-nw").innerHTML = table(["Month", "Net worth"], chart.map(s => [monthLabel(s.month), fmt(s.net_worth)]));
 
-  $("#cat-title").textContent = "Spending by category, " + monthLabel(sel);
-  const cats = Object.entries(snap.category_totals);
+  $("#cat-title").textContent = "Spending by category, " + label;
+  const catSum = {};
+  range.forEach(s => Object.entries(s.category_totals).forEach(([c, v]) => { catSum[c] = (catSum[c] || 0) + v; }));
+  const cats = Object.entries(catSum).sort((a, b) => b[1] - a[1]);
   const top = Math.max(1, ...cats.map(c => c[1]));
   $("#ch-cat").innerHTML = cats.length ? cats.map(([name, v]) =>
-    `<div class="bar-row" tabindex="0" data-cat="${esc(name)}" title="${esc(name)}: ${fmt(v)}">
+    `<div class="bar-row" tabindex="0" data-cat="${esc(name)}" title="${esc(name)}: ${fmt(v)}${n > 1 ? " · avg " + fmt(v / n) + " / month" : ""}">
        <span class="lbl">${esc(name)}</span>
        <span class="track"><span class="fill" style="display:block;width:${(v / top * 100).toFixed(1)}%"></span></span>
-       <span class="val">${fmt(v)}</span></div>`).join("") : `<p class="empty">No spending this month.</p>`;
+       <span class="val">${fmt(v)}</span></div>`).join("") : `<p class="empty">No spending in this range.</p>`;
+  const monthFilter = n === 1 ? first.month : first.month + ".." + last.month;
   document.querySelectorAll("#ch-cat .bar-row").forEach(r => {
-    const go = () => openTransactions({ month: sel, category: r.dataset.cat, type: "expense" });
+    const go = () => openTransactions({ month: monthFilter, category: r.dataset.cat, type: "expense" });
     r.addEventListener("click", go);
     r.addEventListener("keydown", e => { if (e.key === "Enter") go(); });
   });
 
-  const bud = Object.entries(snap.budget_status);
-  $("#budgets").innerHTML = bud.length ? bud.map(([name, b]) => {
-    const pct = b.limit ? Math.min(100, b.actual / b.limit * 100) : 0;
+  // Budgets are monthly: add up limit and actual over the months that have one.
+  const bud = {};
+  range.forEach(s => Object.entries(s.budget_status).forEach(([c, b]) => {
+    const t = bud[c] || (bud[c] = { actual: 0, limit: 0, months: 0 });
+    t.actual += b.actual; t.limit += b.limit; t.months++;
+  }));
+  $("#bud-sub").textContent = n === 1 ? "Limits set with setup.py budget." : "Monthly limits added up over the budgeted months in this range.";
+  const budRows = Object.entries(bud);
+  $("#budgets").innerHTML = budRows.length ? budRows.map(([name, b]) => {
+    const over = b.actual > b.limit, pct = b.limit ? Math.min(100, b.actual / b.limit * 100) : 0;
     return `<div style="margin:8px 0"><div style="display:flex;justify-content:space-between;gap:8px;font-size:13px">
-      <span>${esc(name)}</span><span class="status ${b.over ? "over" : "ok"}">${b.over ? "▲ Over" : "✓ Within"} · ${fmt(b.actual)} / ${fmt(b.limit)}</span></div>
-      <div class="progress"><div style="width:${pct}%;background:${b.over ? "var(--critical)" : "var(--series-1)"}"></div></div></div>`;
-  }).join("") : `<p class="empty">No budgets for ${monthLabel(sel)}. Add one with <code>setup.py budget set</code>.</p>`;
+      <span>${esc(name)}${n > 1 ? ` <span class="muted">· ${b.months} mo</span>` : ""}</span><span class="status ${over ? "over" : "ok"}">${over ? "▲ Over" : "✓ Within"} · ${fmt(b.actual)} / ${fmt(b.limit)}</span></div>
+      <div class="progress"><div style="width:${pct}%;background:${over ? "var(--critical)" : "var(--series-1)"}"></div></div></div>`;
+  }).join("") : `<p class="empty">No budgets for ${label}. Add one with <code>setup.py budget set</code>.</p>`;
+}
+
+// Quick ranges, counted in calendar months back from the newest month with data.
+function applyPreset(p) {
+  const all = OV.months.map(s => s.month);
+  if (!all.length || !p) return;
+  const latest = all[all.length - 1];
+  let start = all[0];
+  if (p === "ytd") start = latest.slice(0, 4) + "-01";
+  else if (p !== "all") {
+    let y = +latest.slice(0, 4), m = +latest.slice(5, 7) - (+p - 1);
+    while (m < 1) { m += 12; y--; }
+    start = y + "-" + String(m).padStart(2, "0");
+  }
+  $("#ov-from").value = all.find(m => m >= start) || latest;
+  $("#ov-to").value = latest;
 }
 
 // ---- transactions -----------------------------------------------------------------
 function openTransactions(filters) {
+  // A month range from the overview gets its own option in the Month filter.
+  const fm = $("#f-month"), old = fm.querySelector("option[data-range]");
+  if (old) old.remove();
+  if (filters.month && filters.month.includes("..")) {
+    const [lo, hi] = filters.month.split("..");
+    const o = document.createElement("option");
+    o.value = filters.month; o.dataset.range = "";
+    o.textContent = monthLabel(lo) + " – " + monthLabel(hi);
+    fm.insertBefore(o, fm.options[1]);
+  }
   for (const [k, v] of Object.entries({ month: "", account: "", type: "", category: "", q: "", ...filters })) {
     const e = $("#f-" + k); if (e) e.value = v;
   }
@@ -554,7 +613,8 @@ document.querySelectorAll("nav button").forEach(b => b.addEventListener("click",
   selectTab(b.dataset.tab);
   if (b.dataset.tab === "transactions") loadTransactions();
 }));
-$("#ov-month").addEventListener("change", renderOverview);
+$("#ov-preset").addEventListener("change", () => { applyPreset($("#ov-preset").value); renderOverview(); });
+["from", "to"].forEach(k => $("#ov-" + k).addEventListener("change", () => { $("#ov-preset").value = ""; renderOverview(); }));
 let resizeTimer = null;
 addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(renderOverview, 150); });
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", renderOverview);
@@ -563,7 +623,9 @@ matchMedia("(prefers-color-scheme: dark)").addEventListener("change", renderOver
   try {
     [OV, META] = await Promise.all([api("/api/overview"), api("/api/meta")]);
     const months = OV.months.map(s => s.month).reverse();
-    $("#ov-month").innerHTML = months.map(m => `<option value="${m}">${monthLabel(m)}</option>`).join("");
+    const opts = months.map(m => `<option value="${m}">${monthLabel(m)}</option>`).join("");
+    $("#ov-from").innerHTML = $("#ov-to").innerHTML = opts;
+    applyPreset($("#ov-preset").value);
     $("#f-month").innerHTML += months.map(m => `<option value="${m}">${monthLabel(m)}</option>`).join("");
     $("#f-account").innerHTML += META.accounts.map(a => `<option>${esc(a.name)}</option>`).join("");
     $("#f-category").innerHTML += META.categories.map(c => `<option>${esc(c)}</option>`).join("");

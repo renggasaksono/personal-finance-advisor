@@ -140,3 +140,12 @@ def test_transactions_sort(server):
     d = json.loads(_get(port, "/api/transactions?sort=t.id;DROP&dir=x")[2])
     dates = [r["date"] for r in d["rows"]]
     assert dates == sorted(dates, reverse=True)
+
+
+def test_transactions_month_range(server):
+    port, _ = server
+    d = json.loads(_get(port, "/api/transactions?month=2026-08..2026-09")[2])
+    months = {r["date"][:7] for r in d["rows"]}
+    assert months <= {"2026-08", "2026-09"} and {"2026-08", "2026-09"} <= months
+    d = json.loads(_get(port, "/api/transactions?month=2026-09..2026-09")[2])
+    assert d["count"] == 1
