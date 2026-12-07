@@ -96,6 +96,7 @@ def test_meta_accounts_balances(server):
     acct1 = next(a for a in m["accounts"] if a["id"] == 1)
     assert acct1["balance"] == dashboard.gs.account_balances(conn)[1]
     assert m["baseline_income"] == 25_000_000
+    assert m["statements"] == []        # the seed has no statements
 
 
 def test_database_is_opened_read_only(server):
