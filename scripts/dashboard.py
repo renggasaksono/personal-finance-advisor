@@ -19,11 +19,13 @@ import threading
 import webbrowser
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from datetime import date
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import generate_snapshot as gs  # noqa: E402
+import recurring  # noqa: E402
 import rental  # noqa: E402
 from init_db import DEFAULT_DB  # noqa: E402
 
@@ -95,6 +97,61 @@ def properties(conn: sqlite3.Connection) -> dict:
     return {"properties": rental.property_report(conn)}
 
 
+def _int_param(params: dict[str, str], key: str, default: int, lo: int, hi: int) -> int:
+    try:
+        return max(lo, min(hi, int(params.get(key, default))))
+    except ValueError:
+        return default
+
+
+def _payment(p: recurring.Payment) -> dict:
+    return {"due": p.due.isoformat(), "expected": p.expected, "status": p.status,
+            "paid": p.paid, "paid_date": p.paid_date.isoformat() if p.paid_date else None,
+            "days_late": p.days_late, "minimum": p.minimum, "paid_from": p.paid_from}
+
+
+def cashflow(conn: sqlite3.Connection, params: dict[str, str],
+             today: date | None = None) -> dict:
+    """Scheduled payments ahead (recurring.py upcoming) and how recent ones
+    went (recurring.py check). ?days= 7..365 ahead, ?months= 1..12 back."""
+    today = today or date.today()
+    days = _int_param(params, "days", 60, 7, 365)
+    months = _int_param(params, "months", 4, 1, 12)
+    out = {"today": today.isoformat(), "days": days, "has_items": False,
+           "upcoming": [], "accounts": [], "off_balance": {}, "check": None}
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                        "AND name='recurring_items'").fetchone():
+        return out
+    if not conn.execute("SELECT 1 FROM recurring_items WHERE active = 1").fetchone():
+        return out
+    out["has_items"] = True
+    names = {r[0]: r[1] for r in conn.execute("SELECT id, name FROM accounts")}
+    flows, balances, as_of = recurring.forecast(conn, today, days)
+    steps, summary = recurring.simulate(flows, balances, as_of, today)
+    out["upcoming"] = [{
+        "date": st.flow.date.isoformat(), "item": st.flow.item, "kind": st.flow.kind,
+        "amount": st.flow.amount, "sign": st.flow.sign, "source": st.flow.source,
+        "note": st.flow.note, "assumed": st.flow.date < today,
+        "account": names.get(st.flow.account_id), "balance": st.balance,
+        "to_account": names.get(st.flow.to_account_id), "to_balance": st.to_balance,
+    } for st in steps]
+    out["accounts"] = sorted(({
+        "name": names[a], "as_of": s["as_of"].isoformat(), "start": s["start"],
+        "in": s["in"], "out": s["out"], "end": s["end"], "lowest": s["lowest"],
+        "lowest_date": s["lowest_date"].isoformat(),
+    } for a, s in summary.items()), key=lambda r: r["name"])
+    out["off_balance"] = recurring.off_balance(flows)
+    grid = recurring.check_grid(conn, today, months)
+    out["check"] = {
+        "months": grid["months"], "unmatched": grid["unmatched"],
+        "items": [{"name": r["name"], "kind": r["kind"],
+                   "cells": {m: _payment(p) for m, p in r["cells"].items()}}
+                  for r in grid["items"]],
+        "needs_look": [{"item": n, **_payment(p)} for n, p in grid["needs_look"]],
+    }
+    return out
+
+
 def transactions(conn: sqlite3.Connection, params: dict[str, str]) -> dict:
     where, args = [], []
     month = params.get("month", "")
@@ -140,6 +197,7 @@ def make_handler(conn: sqlite3.Connection, port: int):
         "/api/meta": lambda q: meta(conn),
         "/api/transactions": lambda q: transactions(conn, q),
         "/api/properties": lambda q: properties(conn),
+        "/api/cashflow": lambda q: cashflow(conn, q),
     }
 
     class Handler(BaseHTTPRequestHandler):
