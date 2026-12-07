@@ -980,6 +980,7 @@ class Flow:
     source: str
     note: str = ""
     to_account_id: int | None = None
+    item_note: str = ""            # the item's own notes (recurring.py add --notes)
 
 
 def _item_flows(conn, item, start: date, end: date) -> list[tuple[date, int | None, str]]:
@@ -1004,7 +1005,10 @@ def forecast(conn, today: date, days: int) -> tuple[list[Flow], dict, dict]:
     days, the balances it starts from, and each account's as-of date.
 
     Payments due between an account's last imported transaction and today are
-    included (assumed made), since the balance doesn't reflect them yet."""
+    included (assumed made), since the balance doesn't reflect them yet. Each
+    side of a transfer follows its own account's data: a transfer already in
+    the sending account's ledger but not yet in the receiving one's still
+    reaches the receiving balance, and the other way round."""
     import generate_snapshot as gs
     balances = gs.account_balances(conn)
     acct_types = dict(conn.execute("SELECT id, type FROM accounts"))
@@ -1013,14 +1017,40 @@ def forecast(conn, today: date, days: int) -> tuple[list[Flow], dict, dict]:
         "GROUP BY account_id")}
     end = today + timedelta(days=days)
     items = _query(conn, "SELECT * FROM recurring_items WHERE active = 1")
+    names = dict(conn.execute("SELECT id, name FROM accounts"))
+
+    def is_tracked(a) -> bool:
+        return a in balances and acct_types.get(a) != "credit"
+
+    def leg_start(a) -> date:
+        """First day an account's balance doesn't already include."""
+        return min(as_of[a] + timedelta(days=1), today) if a in as_of else today
+
     flows: list[Flow] = []
     for it in items:
         acct = it["account_id"]
-        tracked = acct in balances and acct_types.get(acct) != "credit"
-        start = (as_of[acct] + timedelta(days=1)) if tracked and acct in as_of else today
-        start = min(start, today)
+        tracked = is_tracked(acct)
+        to = it["to_account_id"] if it["kind"] == "transfer" else None
+        to = to if is_tracked(to) else None
+        start = leg_start(acct) if tracked else today
+        if to is not None:
+            start = min(start, leg_start(to))
         for d, amount, src in _item_flows(conn, it, start, end):
             if amount is None:
+                continue
+            if to is not None:
+                out_leg = acct if tracked and d >= leg_start(acct) else None
+                in_leg = to if d >= leg_start(to) else None
+                if out_leg is None and in_leg is None:
+                    continue
+                note = ""
+                if out_leg is None:
+                    note = (f"already in {names.get(acct)}'s data" if tracked
+                            else "from an account not in the ledger")
+                flows.append(Flow(d, it["name"], it["kind"], amount, out_leg, -1, src,
+                                  note, to_account_id=in_leg))
+                continue
+            if tracked and d < leg_start(acct):
                 continue
             if it["kind"] == "income":
                 flows.append(Flow(d, it["name"], it["kind"], amount,
@@ -1032,9 +1062,10 @@ def forecast(conn, today: date, days: int) -> tuple[list[Flow], dict, dict]:
                 flows.append(Flow(d, it["name"], it["kind"], amount, None, -1, src,
                                   "account not in the ledger"))
             else:
-                to = it["to_account_id"] if it["kind"] == "transfer" else None
-                flows.append(Flow(d, it["name"], it["kind"], amount, acct, -1, src,
-                                  to_account_id=to if to in balances else None))
+                flows.append(Flow(d, it["name"], it["kind"], amount, acct, -1, src))
+    item_notes = {it["name"]: it["notes"] or "" for it in items}
+    for f in flows:
+        f.item_note = item_notes.get(f.item, "")
     flows.sort(key=lambda f: (f.date, -f.sign, f.item))
     return flows, balances, as_of
 
@@ -1085,7 +1116,7 @@ def off_balance(flows: list[Flow]) -> dict[str, int]:
     """Money out that no tracked balance carries, by reason (Flow.note)."""
     off: dict[str, int] = defaultdict(int)
     for f in flows:
-        if f.account_id is None and f.sign < 0:
+        if f.account_id is None and f.to_account_id is None and f.sign < 0:
             off[f.note] += f.amount
     return dict(off)
 
@@ -1103,17 +1134,21 @@ def upcoming_cmd(conn, a, today: date | None = None) -> None:
         legs = [x for x in (f.account_id, f.to_account_id) if x is not None]
         if only is not None and only not in legs:
             continue
-        if only is None or f.account_id == only:
+        if (only is None and f.account_id is not None) or (
+                only is not None and f.account_id == only):
             acct, bal = f.account_id, st.balance
         else:
             acct, bal = f.to_account_id, st.to_balance
         when = f"{f.date}{marks[f.source]}" + (" *" if f.date < today else "")
         where = names.get(acct, "-") if acct is not None else "-"
-        if f.to_account_id is not None and only is None:
+        if f.to_account_id is not None and only is None and f.account_id is not None:
             where += f" -> {names[f.to_account_id]}"
-        flag = f.note or ("BELOW ZERO" if bal is not None and bal < 0 else "")
+        elif f.account_id is None and f.to_account_id is not None:
+            where = f"-> {names[f.to_account_id]}"
+        flag = " ".join(x for x in (
+            f.note, "BELOW ZERO" if bal is not None and bal < 0 else "") if x)
         table.append((when, f.item, f.kind, where,
-                      f"{'+' if f.sign > 0 else '-'}{f.amount:,}",
+                      f"{'+' if f.sign > 0 or acct == f.to_account_id else '-'}{f.amount:,}",
                       _fmt(bal) if bal is not None else "-", flag))
     if not table:
         print(f"Nothing scheduled in the next {a.days} days.")
