@@ -111,6 +111,10 @@ python scripts/dashboard.py          # opens http://127.0.0.1:8765 ; Ctrl+C to s
   to see its transactions); budgets.
 - **Transactions:** filter by month, account, type and category (including
   uncategorized), search descriptions, with totals.
+- **Cash flow:** scheduled payments and income for the next 30–180 days
+  (from `recurring.py`) with each account's balance after them and the
+  accounts that would go below zero; payments that were late, missed or off;
+  and a per-month payment history.
 - **Accounts & goals:** balances per account, debts, goals.
 - **Property:** per rental apartment: rent, Travelio fee, deductions,
   reimbursements, payout, your own costs, net income, nights and occupancy per
@@ -152,7 +156,7 @@ python scripts/dropbox_sync.py pull --folder /Finance/Inbox --account "BCA Check
 | `reconcile.py` | Report/remove fuzzy cross-source duplicate transactions |
 | `ingest_travelio.py` | Travelio owner statements + booking reports (PDF) → per-apartment tables and the `Travelio` ledger account |
 | `rental.py` | Rental properties: own-cost tags/rules, payout reconciliation, per-property monthly report |
-| `dashboard.py` | Local read-only web dashboard: overview charts, filterable transactions, accounts, debts, goals, rental property |
+| `dashboard.py` | Local read-only web dashboard: overview charts, filterable transactions, cash flow, accounts, debts, goals, rental property |
 | `generate_snapshot.py` | Monthly rollup → `snapshots` (income/expense/net worth/goals) |
 | `export_analysis.py` | Snapshots → paste-ready, Indonesia-localized Claude prompt |
 | `dropbox_sync.py` | Pull sheets/receipts/PDFs from a Dropbox folder into the pipeline |

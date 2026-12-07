@@ -93,6 +93,14 @@ _INSTALMENT = re.compile(r"(?:\bke\s*(\d{1,2})\s*dari\s*(\d{1,2}))|(?:\b(\d{1,2}
 # Dates
 # --------------------------------------------------------------------------
 
+def _query(conn, sql: str, args=()) -> list[sqlite3.Row]:
+    """Rows as sqlite3.Row, without touching the connection's own row_factory
+    (the dashboard shares its connection)."""
+    cur = conn.cursor()
+    cur.row_factory = sqlite3.Row
+    return cur.execute(sql, args).fetchall()
+
+
 def _iso(d: str | None) -> date | None:
     return date.fromisoformat(d) if d else None
 
@@ -331,11 +339,8 @@ def _shape(dates: list[str], months: int) -> tuple[str, int, int | None, float] 
 def _tracked_items(conn) -> list[sqlite3.Row]:
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='recurring_items'").fetchone():
         return []
-    conn.row_factory = sqlite3.Row
-    rows = conn.execute("SELECT name, account_id, amount, match_pattern FROM recurring_items "
-                        "WHERE active=1 AND match_pattern IS NOT NULL").fetchall()
-    conn.row_factory = None
-    return rows
+    return _query(conn, "SELECT name, account_id, amount, match_pattern FROM recurring_items "
+                        "WHERE active=1 AND match_pattern IS NOT NULL")
 
 
 def _tracking(items, account_id: int, merchant: str, amount: int) -> str | None:
@@ -455,12 +460,9 @@ def detect_cmd(conn, a) -> None:
 # --------------------------------------------------------------------------
 
 def _row(conn, name: str) -> sqlite3.Row:
-    conn.row_factory = sqlite3.Row
-    try:
-        row = conn.execute("SELECT * FROM recurring_items WHERE name = ? COLLATE NOCASE",
-                           (name,)).fetchone()
-    finally:
-        conn.row_factory = None
+    found = _query(conn, "SELECT * FROM recurring_items WHERE name = ? COLLATE NOCASE",
+                   (name,))
+    row = found[0] if found else None
     if row is None:
         known = [r[0] for r in conn.execute("SELECT name FROM recurring_items ORDER BY name")]
         raise SetupError(f"No recurring item named {name!r}. Known: {known or 'none yet'}")
@@ -682,15 +684,12 @@ def _card_notes(conn, rows, today: date) -> list[str]:
 
 def list_cmd(conn, a, today: date | None = None) -> None:
     today = today or date.today()
-    conn.row_factory = sqlite3.Row
-    try:
-        rows = conn.execute(
-            "SELECT r.*, a.name AS account, a.type AS account_type FROM recurring_items r "
-            "LEFT JOIN accounts a ON a.id = r.account_id "
-            + ("" if a.all else "WHERE r.active = 1 ")
-            + "ORDER BY r.kind = 'income' DESC, r.due_day, r.name").fetchall()
-    finally:
-        conn.row_factory = None
+    rows = _query(
+        conn,
+        "SELECT r.*, a.name AS account, a.type AS account_type FROM recurring_items r "
+        "LEFT JOIN accounts a ON a.id = r.account_id "
+        + ("" if a.all else "WHERE r.active = 1 ")
+        + "ORDER BY r.kind = 'income' DESC, r.due_day, r.name")
     if not rows:
         print("No recurring items yet. Run 'recurring.py detect' for suggestions.")
         return
@@ -884,49 +883,59 @@ def _month_back(d: date, n: int) -> date:
     return date(y, m, 1)
 
 
-def check_cmd(conn, a, today: date | None = None) -> None:
-    today = today or date.today()
-    start = _month_back(today, a.months)
-    conn.row_factory = sqlite3.Row
-    try:
-        items = conn.execute(
-            "SELECT * FROM recurring_items WHERE active = 1"
-            + (" AND name = ? COLLATE NOCASE" if a.item else "")
-            + " ORDER BY kind = 'income' DESC, due_day, name",
-            (a.item,) if a.item else ()).fetchall()
-    finally:
-        conn.row_factory = None
+STATUS_RANK = {"ok": 0, "pending": 1, "high": 2, "low": 3, "late": 4, "late+high": 5,
+               "late+low": 6, "missed": 7}
+
+
+def check_grid(conn, today: date, months: int, item: str | None = None) -> dict:
+    """Payment status of every active item per month, from `months` months back
+    to today: {"months": [...], "items": [{name, kind, cells: {month: Payment}}],
+    "needs_look": [(name, Payment)], "unmatched": [names]}. A month with
+    several dues keeps the worst one; needs_look lists every payment that is
+    not ok or pending."""
+    start = _month_back(today, months)
+    items = _query(
+        conn,
+        "SELECT * FROM recurring_items WHERE active = 1"
+        + (" AND name = ? COLLATE NOCASE" if item else "")
+        + " ORDER BY kind = 'income' DESC, due_day, name",
+        (item,) if item else ())
     if not items:
-        raise SetupError(f"No active recurring item named {a.item!r}." if a.item
+        raise SetupError(f"No active recurring item named {item!r}." if item
                          else "No recurring items yet.")
-    months = []
+    month_keys = []
     y, m = start.year, start.month
     while date(y, m, 1) <= today:
-        months.append(f"{y:04d}-{m:02d}")
+        month_keys.append(f"{y:04d}-{m:02d}")
         y, m = _add_months(y, m, 1)
-    rank = {"ok": 0, "pending": 1, "high": 2, "low": 3, "late": 4, "late+high": 5,
-            "late+low": 6, "missed": 7}
-    table, details, unmatched = [], [], []
-    paid_elsewhere: set[tuple[str, str]] = set()
+    out = {"months": month_keys, "items": [], "needs_look": [], "unmatched": []}
     for it in items:
         pays = payment_status(conn, it, start, today)
         if not pays and not it["match_pattern"]:
-            unmatched.append(it["name"])
+            out["unmatched"].append(it["name"])
             continue
-        cells = {}
+        cells: dict[str, Payment] = {}
         for p in pays:
             key = p.due.isoformat()[:7]
-            if key not in cells or rank[p.status] > rank[cells[key].status]:
+            if key not in cells or STATUS_RANK[p.status] > STATUS_RANK[cells[key].status]:
                 cells[key] = p
-            if p.paid_from:
-                paid_elsewhere.add((it["name"], p.paid_from))
             if p.status not in ("ok", "pending"):
-                what = f"expected {'minimum ' if p.minimum else ''}{_fmt(p.expected)}"
-                got = (f"paid {_fmt(p.paid)} on {p.paid_date}"
-                       + (f" ({p.days_late} days late)" if p.status.startswith("late")
-                          else "")
-                       if p.paid_date else "no payment found")
-                details.append(f"{it['name']}: due {p.due}, {what}, {got}")
+                out["needs_look"].append((it["name"], p))
+        out["items"].append({"name": it["name"], "kind": it["kind"], "cells": cells,
+                             "payments": pays})
+    return out
+
+
+def check_cmd(conn, a, today: date | None = None) -> None:
+    today = today or date.today()
+    grid = check_grid(conn, today, a.months, a.item)
+    months = grid["months"]
+    table, details = [], []
+    paid_elsewhere: set[tuple[str, str]] = set()
+    for row in grid["items"]:
+        for p in row["payments"]:
+            if p.paid_from:
+                paid_elsewhere.add((row["name"], p.paid_from))
 
         def cell(p):
             if p is None:
@@ -934,7 +943,13 @@ def check_cmd(conn, a, today: date | None = None) -> None:
             text = (p.status.replace("late", f"late {p.days_late}d")
                     if p.status.startswith("late") else p.status)
             return text + ("*" if p.paid_from else "")
-        table.append([it["name"]] + [cell(cells.get(mo)) for mo in months])
+        table.append([row["name"]] + [cell(row["cells"].get(mo)) for mo in months])
+    for name, p in grid["needs_look"]:
+        what = f"expected {'minimum ' if p.minimum else ''}{_fmt(p.expected)}"
+        got = (f"paid {_fmt(p.paid)} on {p.paid_date}"
+               + (f" ({p.days_late} days late)" if p.status.startswith("late") else "")
+               if p.paid_date else "no payment found")
+        details.append(f"{name}: due {p.due}, {what}, {got}")
     _table(["item"] + months, table)
     if details:
         print("\nNeeds a look:")
@@ -943,8 +958,8 @@ def check_cmd(conn, a, today: date | None = None) -> None:
     if paid_elsewhere:
         print("\n* paid from another account than the item's: " + "; ".join(
             f"{n} from {acct}" for n, acct in sorted(paid_elsewhere)))
-    if unmatched:
-        print(f"\nNot checked (no --pattern): {', '.join(unmatched)}")
+    if grid["unmatched"]:
+        print(f"\nNot checked (no --pattern): {', '.join(grid['unmatched'])}")
     print("\nok = paid on time and in full; pending = not due yet, or the ledger "
           "doesn't reach it; low/high = amount off; a card bill is low when below "
           "the statement minimum.")
@@ -997,11 +1012,7 @@ def forecast(conn, today: date, days: int) -> tuple[list[Flow], dict, dict]:
         "SELECT account_id, MAX(date) FROM transactions WHERE account_id IS NOT NULL "
         "GROUP BY account_id")}
     end = today + timedelta(days=days)
-    conn.row_factory = sqlite3.Row
-    try:
-        items = conn.execute("SELECT * FROM recurring_items WHERE active = 1").fetchall()
-    finally:
-        conn.row_factory = None
+    items = _query(conn, "SELECT * FROM recurring_items WHERE active = 1")
     flows: list[Flow] = []
     for it in items:
         acct = it["account_id"]
@@ -1028,46 +1039,82 @@ def forecast(conn, today: date, days: int) -> tuple[list[Flow], dict, dict]:
     return flows, balances, as_of
 
 
+@dataclass
+class Step:
+    flow: Flow
+    balance: int | None            # running balance of `account_id` after the flow
+    to_balance: int | None         # running balance of the receiving account
+
+
+def simulate(flows: list[Flow], balances: dict, as_of: dict, today: date) -> tuple[list[Step], dict]:
+    """Walk the flows in order, keeping a running balance per account.
+
+    Returns the steps and, per account the flows touch, {"start", "as_of",
+    "in", "out", "end", "lowest", "lowest_date"}. The lowest point starts at
+    the opening balance, so an account that only receives money never shows
+    a low below where it started."""
+    running = dict(balances)
+    summary: dict[int, dict] = {}
+
+    def move(acct, delta, d):
+        s = summary.get(acct)
+        if s is None:
+            s = summary[acct] = {"start": balances[acct], "as_of": as_of.get(acct, today),
+                                 "in": 0, "out": 0, "lowest": running[acct],
+                                 "lowest_date": as_of.get(acct, today)}
+        running[acct] += delta
+        s["in" if delta > 0 else "out"] += abs(delta)
+        s["end"] = running[acct]
+        if running[acct] < s["lowest"]:
+            s["lowest"], s["lowest_date"] = running[acct], d
+
+    steps = []
+    for f in flows:
+        bal = to_bal = None
+        if f.account_id is not None:
+            move(f.account_id, f.sign * f.amount, f.date)
+            bal = running[f.account_id]
+        if f.to_account_id is not None:
+            move(f.to_account_id, f.amount, f.date)
+            to_bal = running[f.to_account_id]
+        steps.append(Step(f, bal, to_bal))
+    return steps, summary
+
+
+def off_balance(flows: list[Flow]) -> dict[str, int]:
+    """Money out that no tracked balance carries, by reason (Flow.note)."""
+    off: dict[str, int] = defaultdict(int)
+    for f in flows:
+        if f.account_id is None and f.sign < 0:
+            off[f.note] += f.amount
+    return dict(off)
+
+
 def upcoming_cmd(conn, a, today: date | None = None) -> None:
     today = today or date.today()
     flows, balances, as_of = forecast(conn, today, a.days)
     names = dict(conn.execute("SELECT id, name FROM accounts"))
     only = _get(conn, "accounts", a.account)[0] if a.account else None
-    running = dict(balances)
-    lowest: dict[int, tuple[int, date]] = {}
-    totals = defaultdict(lambda: [0, 0])           # account -> [in, out]
+    steps, summary = simulate(flows, balances, as_of, today)
     table = []
     marks = {"schedule": "", "statement": " (stmt)", "estimated": " (est.)"}
-    touched = set()
-
-    def move(acct, delta, d):
-        if acct not in lowest:
-            lowest[acct] = (running[acct], as_of.get(acct, today))
-        running[acct] += delta
-        totals[acct][0 if delta > 0 else 1] += abs(delta)
-        touched.add(acct)
-        if acct not in lowest or running[acct] < lowest[acct][0]:
-            lowest[acct] = (running[acct], d)
-
-    for f in flows:
-        legs = []
-        if f.account_id is not None:
-            move(f.account_id, f.sign * f.amount, f.date)
-            legs.append(f.account_id)
-        if f.to_account_id is not None:
-            move(f.to_account_id, f.amount, f.date)
-            legs.append(f.to_account_id)
+    for st in steps:
+        f = st.flow
+        legs = [x for x in (f.account_id, f.to_account_id) if x is not None]
         if only is not None and only not in legs:
             continue
-        acct = f.account_id if only is None or f.account_id == only else f.to_account_id
-        bal = _fmt(running[acct]) if acct is not None else "-"
+        if only is None or f.account_id == only:
+            acct, bal = f.account_id, st.balance
+        else:
+            acct, bal = f.to_account_id, st.to_balance
         when = f"{f.date}{marks[f.source]}" + (" *" if f.date < today else "")
         where = names.get(acct, "-") if acct is not None else "-"
         if f.to_account_id is not None and only is None:
             where += f" -> {names[f.to_account_id]}"
-        flag = f.note or ("BELOW ZERO" if acct is not None and running[acct] < 0 else "")
+        flag = f.note or ("BELOW ZERO" if bal is not None and bal < 0 else "")
         table.append((when, f.item, f.kind, where,
-                      f"{'+' if f.sign > 0 else '-'}{f.amount:,}", bal, flag))
+                      f"{'+' if f.sign > 0 else '-'}{f.amount:,}",
+                      _fmt(bal) if bal is not None else "-", flag))
     if not table:
         print(f"Nothing scheduled in the next {a.days} days.")
         return
@@ -1076,18 +1123,16 @@ def upcoming_cmd(conn, a, today: date | None = None) -> None:
           "assumed paid. (stmt)/(est.): from the card statement / estimated from it.")
     print("\nBy account (balance from the ledger, as of its last imported day):")
     rows = []
-    for acct in sorted(touched, key=lambda x: names[x]):
+    for acct in sorted(summary, key=lambda x: names[x]):
         if only is not None and acct != only:
             continue
-        low, low_d = lowest[acct]
-        rows.append((names[acct], as_of.get(acct, "-"), _fmt(balances[acct]),
-                     _fmt(totals[acct][0]), _fmt(totals[acct][1]), _fmt(running[acct]),
-                     f"{_fmt(low)} on {low_d}" + ("  SHORT" if low < 0 else "")))
+        s = summary[acct]
+        rows.append((names[acct], s["as_of"], _fmt(s["start"]), _fmt(s["in"]),
+                     _fmt(s["out"]), _fmt(s["end"]),
+                     f"{_fmt(s['lowest'])} on {s['lowest_date']}"
+                     + ("  SHORT" if s["lowest"] < 0 else "")))
     _table(["account", "as of", "start", "in", "out", "end", "lowest"], rows, {2, 3, 4, 5})
-    off = defaultdict(int)
-    for f in flows:
-        if f.account_id is None and f.sign < 0:
-            off[f.note] += f.amount
+    off = off_balance(flows)
     if off and only is None:
         print("\nNot in any balance: " + "; ".join(
             f"{_fmt(v)} {k}" for k, v in sorted(off.items())) + ".")

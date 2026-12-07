@@ -11,7 +11,7 @@
   --text-primary: #0b0b0b; --text-secondary: #52514e; --text-muted: #77766f;
   --border: #e3e2de; --grid: #ebeae6; --axis: #c9c8c2;
   --series-1: #2a78d6; --series-2: #eb6834;
-  --good: #0ca30c; --good-text: #006300; --critical: #d03b3b; --warning: #fab219;
+  --good: #0ca30c; --good-text: #006300; --critical: #d03b3b; --warning: #fab219; --warning-text: #8a5a00;
   --focus: #2a78d6;
 }
 @media (prefers-color-scheme: dark) {
@@ -21,7 +21,7 @@
     --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #8f8e86;
     --border: #2e2e2c; --grid: #2a2a28; --axis: #4a4a46;
     --series-1: #3987e5; --series-2: #d95926;
-    --good-text: #3fc23f; --focus: #3987e5;
+    --good-text: #3fc23f; --focus: #3987e5; --warning-text: #f2c25c;
   }
 }
 :root[data-theme="dark"] {
@@ -30,7 +30,7 @@
   --text-primary: #f0efec; --text-secondary: #c3c2b7; --text-muted: #8f8e86;
   --border: #2e2e2c; --grid: #2a2a28; --axis: #4a4a46;
   --series-1: #3987e5; --series-2: #d95926;
-  --good-text: #3fc23f; --focus: #3987e5;
+  --good-text: #3fc23f; --focus: #3987e5; --warning-text: #f2c25c;
 }
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--text-primary);
@@ -82,12 +82,21 @@ th[data-sort] button::after { content: "↕"; margin-left: 4px; opacity: .35; }
 th[aria-sort="ascending"] button::after { content: "↑"; opacity: 1; }
 th[aria-sort="descending"] button::after { content: "↓"; opacity: 1; }
 td.desc { max-width: 420px; word-break: break-word; }
-td.muted { color: var(--text-muted); }
+td.muted, .muted { color: var(--text-muted); }
 .tag { display: inline-block; padding: 1px 7px; border-radius: 999px; font-size: 11px;
   background: var(--surface-2); color: var(--text-secondary); white-space: nowrap; }
 .tag.income { color: var(--good-text); }
 .tag.uncat { color: var(--critical); }
 .amt-income { color: var(--good-text); }
+.amt-neg { color: var(--critical); }
+.tag.st-ok { color: var(--good-text); }
+.tag.st-bad { color: var(--critical); }
+.tag.st-warn { color: var(--warning-text); }
+.tag.st-pending { color: var(--text-muted); background: none; border: 1px solid var(--border); }
+tr.assumed td { color: var(--text-muted); }
+tr.today td { border-top: 2px solid var(--axis); }
+ul.plain { margin: 0; padding-left: 18px; font-size: 13px; }
+ul.plain li { margin: 3px 0; }
 .amt-transfer { color: var(--text-muted); }
 .table-wrap { max-height: 70vh; overflow: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-1); }
 .totals { display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: var(--text-secondary); margin: 0 0 10px; }
@@ -119,6 +128,7 @@ td.muted { color: var(--text-muted); }
   <nav role="tablist">
     <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
     <button role="tab" data-tab="transactions" aria-selected="false">Transactions</button>
+    <button role="tab" data-tab="cashflow" aria-selected="false">Cash flow</button>
     <button role="tab" data-tab="accounts" aria-selected="false">Accounts &amp; goals</button>
     <button role="tab" data-tab="property" aria-selected="false">Property</button>
   </nav>
@@ -186,6 +196,33 @@ td.muted { color: var(--text-muted); }
       <th data-sort="type"><button>Type</button></th><th data-sort="amount" class="num"><button>Amount (IDR)</button></th>
     </tr></thead><tbody></tbody></table></div>
     <p class="note" id="tx-note"></p>
+  </section>
+
+  <section id="tab-cashflow" hidden>
+    <div class="controls">
+      <label class="ctl">Look ahead <select id="cf-days">
+        <option value="30">30 days</option><option value="60" selected>60 days</option>
+        <option value="90">90 days</option><option value="180">180 days</option>
+      </select></label>
+    </div>
+    <div id="cf-empty" hidden></div>
+    <div id="cf-body">
+      <div class="tiles" id="cf-tiles"></div>
+      <div class="card" style="margin-bottom:12px">
+        <h2>Coming up</h2>
+        <p class="sub">Scheduled payments and income (recurring.py), with each account's balance after it. Grey rows fall between the account's last imported transaction and today, so they're counted as already paid. Day-to-day spending isn't included.</p>
+        <div class="table-wrap" id="cf-upcoming"></div>
+        <p class="note" id="cf-off"></p>
+      </div>
+      <div class="card" style="margin-bottom:12px"><h2>By account</h2><p class="sub">From the ledger balance on the last imported day to the end of the period. Transfers between your own accounts count only if scheduled.</p><div id="cf-accounts"></div></div>
+      <div class="card" style="margin-bottom:12px"><h2>Needs a look</h2><p class="sub">Recent payments that were late, missed or a different amount.</p><div id="cf-look"></div></div>
+      <div class="card">
+        <h2>Payment history</h2>
+        <p class="sub">Each item per month, matched against the ledger. ok = on time and in full · pending = not due yet, or the data doesn't reach it · low/high = amount off (a card bill is low when below the statement minimum) · * = paid from another account.</p>
+        <div class="table-wrap" id="cf-history"></div>
+        <p class="note" id="cf-unmatched"></p>
+      </div>
+    </div>
   </section>
 
   <section id="tab-accounts" hidden>
@@ -602,12 +639,89 @@ function renderProperty() {
 }
 $("#pr-prop").addEventListener("change", renderProperty);
 
+// ---- cash flow --------------------------------------------------------------------
+const KIND_LABEL = { income: "Income", bill: "Bill", subscription: "Subscription", loan: "Loan",
+  card_bill: "Card bill", transfer: "Transfer" };
+const ON_CARD = "on the card; paid with its bill";
+function statusTag(p) {
+  const cls = p.status === "ok" ? "st-ok" : p.status === "pending" ? "st-pending"
+    : /missed|late/.test(p.status) ? "st-bad" : "st-warn";
+  const text = (p.status.startsWith("late") ? p.status.replace("late", `late ${p.days_late}d`) : p.status)
+    + (p.paid_from ? "*" : "");
+  const exp = p.expected == null ? "" : `expected ${p.minimum ? "minimum " : ""}${fmt(p.expected)}`;
+  const got = p.paid_date ? `paid ${fmt(p.paid)} on ${dateLabel(p.paid_date)}` + (p.paid_from ? ` from ${p.paid_from}` : "")
+    : (p.status === "pending" ? "" : "no payment found");
+  const title = [`Due ${dateLabel(p.due)}`, exp, got].filter(Boolean).join(" · ");
+  return `<span class="tag ${cls}" title="${esc(title)}">${esc(text)}</span>`;
+}
+async function loadCashflow() {
+  try {
+    const d = await api("/api/cashflow?days=" + encodeURIComponent($("#cf-days").value));
+    renderCashflow(d);
+  } catch (e) { showError(e); }
+}
+function renderCashflow(d) {
+  $("#cf-empty").hidden = d.has_items; $("#cf-body").hidden = !d.has_items;
+  if (!d.has_items) {
+    $("#cf-empty").innerHTML = `<p class="empty">No recurring payments yet. Find candidates with <code>recurring.py detect</code> and add them with <code>recurring.py add</code>.</p>`;
+    return;
+  }
+  const ahead = d.upcoming.filter(f => !f.assumed);
+  const cashOut = f => f.sign < 0 && f.note !== ON_CARD && !(f.kind === "transfer" && f.to_account);
+  const moneyIn = ahead.filter(f => f.sign > 0).reduce((s, f) => s + f.amount, 0);
+  const moneyOut = ahead.filter(cashOut).reduce((s, f) => s + f.amount, 0);
+  const next = ahead.find(cashOut);
+  const short = d.accounts.filter(a => a.lowest < 0);
+  $("#cf-tiles").innerHTML = [
+    ["Coming in", fmt(moneyIn), `Scheduled income, next ${d.days} days`],
+    ["Going out", fmt(moneyOut), "Bills, loans and card bills (card charges are inside their bill)"],
+    ["Next payment", next ? fmt(next.amount) : "–", next ? `${next.item} · ${dateLabel(next.date)}` : "Nothing scheduled"],
+    ["Accounts going short", String(short.length), short.length ? short.map(a => a.name).join(", ") : "Every account stays above zero"],
+  ].map(([k, v, s]) => `<div class="tile"><div class="k">${k}</div><div class="v">${esc(v)}</div><div class="s">${esc(s)}</div></div>`).join("");
+
+  let todayMarked = false;
+  $("#cf-upcoming").innerHTML = d.upcoming.length ? `<table><thead><tr><th>Date</th><th>Item</th><th>Kind</th><th>Account</th><th class="num">Amount</th><th class="num">Balance after</th></tr></thead><tbody>` +
+    d.upcoming.map(f => {
+      const cls = [f.assumed ? "assumed" : "", !f.assumed && !todayMarked && d.upcoming.some(x => x.assumed) ? "today" : ""].filter(Boolean).join(" ");
+      if (!f.assumed) todayMarked = true;
+      const src = f.source === "statement" ? " (statement)" : f.source === "estimated" ? " (estimated)" : "";
+      const acct = f.account ? esc(f.account) + (f.to_account ? " → " + esc(f.to_account) : "")
+        : `<span class="muted">${esc(f.note)}</span>`;
+      const bal = f.balance == null ? "–" : `<span class="${f.balance < 0 ? "amt-neg" : ""}">${fmt(f.balance)}</span>`;
+      return `<tr class="${cls}"${f.assumed ? ` title="Due after the last imported transaction: counted as paid"` : ""}>
+        <td>${esc(dateLabel(f.date))}</td><td>${esc(f.item)}</td><td>${esc(KIND_LABEL[f.kind] || f.kind)}${esc(src)}</td>
+        <td>${acct}</td><td class="num ${f.sign > 0 ? "amt-income" : ""}">${f.sign > 0 ? "+" : "−"}${fmt(f.amount)}</td><td class="num">${bal}</td></tr>`;
+    }).join("") + "</tbody></table>" : `<p class="empty" style="padding:12px">Nothing scheduled in the next ${d.days} days.</p>`;
+  const off = Object.entries(d.off_balance);
+  $("#cf-off").textContent = off.length ? "Not in any balance: " + off.map(([k, v]) => `${fmt(v)} ${k}`).join("; ") + "." : "";
+
+  $("#cf-accounts").innerHTML = d.accounts.length ? `<table><thead><tr><th>Account</th><th>Balance as of</th><th class="num">Start</th><th class="num">In</th><th class="num">Out</th><th class="num">End</th><th class="num">Lowest</th></tr></thead><tbody>` +
+    d.accounts.map(a => `<tr><td>${esc(a.name)}</td><td class="muted">${esc(dateLabel(a.as_of))}</td>
+      <td class="num">${fmt(a.start)}</td><td class="num">${fmt(a.in)}</td><td class="num">${fmt(a.out)}</td>
+      <td class="num ${a.end < 0 ? "amt-neg" : ""}">${fmt(a.end)}</td>
+      <td class="num ${a.lowest < 0 ? "amt-neg" : ""}" title="On ${esc(dateLabel(a.lowest_date))}">${fmt(a.lowest)} <span class="muted">on ${esc(dateLabel(a.lowest_date))}</span></td></tr>`).join("") +
+    "</tbody></table>" : `<p class="empty">No scheduled item moves a tracked account.</p>`;
+
+  const c = d.check;
+  $("#cf-look").innerHTML = c.needs_look.length ? `<ul class="plain">` + c.needs_look.map(p =>
+    `<li>${statusTag(p)} <strong>${esc(p.item)}</strong>: due ${esc(dateLabel(p.due))}` +
+    (p.expected != null ? `, expected ${p.minimum ? "minimum " : ""}${fmt(p.expected)}` : "") +
+    (p.paid_date ? `, paid ${fmt(p.paid)} on ${esc(dateLabel(p.paid_date))}` : ", no payment found") + `</li>`).join("") + "</ul>"
+    : `<p class="empty">Everything recent was paid on time and in full.</p>`;
+  $("#cf-history").innerHTML = `<table><thead><tr><th>Item</th>${c.months.map(m => `<th>${esc(monthShort(m))}</th>`).join("")}</tr></thead><tbody>` +
+    c.items.map(r => `<tr><td>${esc(r.name)}</td>${c.months.map(m => `<td>${r.cells[m] ? statusTag(r.cells[m]) : ""}</td>`).join("")}</tr>`).join("") +
+    "</tbody></table>";
+  $("#cf-unmatched").textContent = c.unmatched.length ? "Not checked (no match pattern): " + c.unmatched.join(", ") + "." : "";
+}
+$("#cf-days").addEventListener("change", loadCashflow);
+
 // ---- tabs & boot ---------------------------------------------------------------------
 function selectTab(name) {
   document.querySelectorAll("nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.tab === name));
   document.querySelectorAll("main > section").forEach(s => s.hidden = s.id !== "tab-" + name);
   if (name === "overview") renderOverview();
   if (name === "property") loadProperties();
+  if (name === "cashflow") loadCashflow();
 }
 document.querySelectorAll("nav button").forEach(b => b.addEventListener("click", () => {
   selectTab(b.dataset.tab);
