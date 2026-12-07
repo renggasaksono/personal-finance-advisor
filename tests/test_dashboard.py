@@ -168,7 +168,8 @@ def test_cashflow_forecast_and_history(conn, db_path):
     _txn(conn, "2026-12-03", 3_500_000, "OPENING", ttype="income")  # 2M after Power
     _txn(conn, "2026-12-03", 1, "X", account=3, ttype="income")
     _txn(conn, "2026-11-13", 1_500_000, "PLN POWER NOV")          # 3 days late
-    _sched(conn, "Salary", kind="income", amount=5_000_000, due_day=15)
+    _sched(conn, "Salary", kind="income", amount=5_000_000, due_day=15,
+           notes="Forecast: typical amount")
     _sched(conn, "Power", amount=1_500_000, due_day=10, match_pattern="pln power")
     _sched(conn, "Top up B", kind="transfer", amount=1_000_000, due_day=12, to_account_id=3)
     _sched(conn, "Streaming", kind="subscription", account_id=2, amount=65_000, due_day=11)
@@ -183,6 +184,8 @@ def test_cashflow_forecast_and_history(conn, db_path):
     assert rows["Top up B"]["balance"] == -500_000
     assert rows["Top up B"]["to_account"] == "Bank B" and rows["Top up B"]["to_balance"] == 1_500_001
     assert rows["Salary"]["sign"] == 1 and rows["Salary"]["balance"] == 4_500_000
+    assert rows["Salary"]["item_note"] == "Forecast: typical amount"
+    assert rows["Power"]["item_note"] == ""
     assert rows["Streaming"]["account"] is None and rows["Streaming"]["balance"] is None
     accts = {a["name"]: a for a in data["accounts"]}
     assert accts["Bank A"]["lowest"] == -500_000 and accts["Bank A"]["lowest_date"] == "2026-12-12"

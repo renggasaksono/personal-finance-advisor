@@ -131,7 +131,8 @@ def cashflow(conn: sqlite3.Connection, params: dict[str, str],
     out["upcoming"] = [{
         "date": st.flow.date.isoformat(), "item": st.flow.item, "kind": st.flow.kind,
         "amount": st.flow.amount, "sign": st.flow.sign, "source": st.flow.source,
-        "note": st.flow.note, "assumed": st.flow.date < today,
+        "note": st.flow.note, "item_note": st.flow.item_note,
+        "assumed": st.flow.date < today,
         "account": names.get(st.flow.account_id), "balance": st.balance,
         "to_account": names.get(st.flow.to_account_id), "to_balance": st.to_balance,
     } for st in steps]

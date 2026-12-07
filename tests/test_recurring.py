@@ -516,3 +516,25 @@ def test_transfer_needs_kind_transfer(conn, db_path):
     _run(db_path, "add", "X", "--kind", "transfer", "--account", "Bank A", "--to", "Bank B",
          "--day", "1", "--amount", "1jt")
     assert _item(conn, "X")["to_account_id"] == 3
+
+
+def test_forecast_transfer_legs_follow_each_accounts_data(conn):
+    """Bank A's data reaches Dec 3, Bank B's only Nov 20: a transfer on Nov 25
+    is already in Bank A's balance but not yet in Bank B's."""
+    _setup(conn)
+    _txn(conn, "2026-12-03", 2_000_000, "OPENING", ttype="income")           # Bank A
+    _txn(conn, "2026-11-20", 1_000_000, "OPENING", account=3, ttype="income")  # Bank B
+    _sched(conn, "A to B", kind="transfer", amount=300_000, due_day=25, to_account_id=3)
+    _sched(conn, "B to A", kind="transfer", account_id=3, amount=100_000, due_day=26,
+           to_account_id=1)
+    flows, balances, as_of = rc.forecast(conn, date(2026, 12, 6), 30)
+    legs = {(f.item, f.date.isoformat()): (f.account_id, f.to_account_id, f.note)
+            for f in flows}
+    assert legs[("A to B", "2026-11-25")] == (None, 3, "already in Bank A's data")
+    assert legs[("A to B", "2026-12-25")] == (1, 3, "")
+    assert legs[("B to A", "2026-11-26")] == (3, None, "")   # Bank A already has it
+    assert legs[("B to A", "2026-12-26")] == (3, 1, "")
+    steps, summary = rc.simulate(flows, balances, as_of, date(2026, 12, 6))
+    assert summary[3]["end"] == 1_000_000 + 2 * 300_000 - 2 * 100_000
+    assert summary[1]["end"] == 2_000_000 - 300_000 + 100_000
+    assert rc.off_balance(flows) == {}

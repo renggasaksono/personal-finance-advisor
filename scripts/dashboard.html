@@ -686,11 +686,13 @@ function renderCashflow(d) {
       if (!f.assumed) todayMarked = true;
       const src = f.source === "statement" ? " (statement)" : f.source === "estimated" ? " (estimated)" : "";
       const acct = f.account ? esc(f.account) + (f.to_account ? " → " + esc(f.to_account) : "")
+        : f.to_account ? `→ ${esc(f.to_account)} <span class="muted">(${esc(f.note)})</span>`
         : `<span class="muted">${esc(f.note)}</span>`;
-      const bal = f.balance == null ? "–" : `<span class="${f.balance < 0 ? "amt-neg" : ""}">${fmt(f.balance)}</span>`;
+      const after = f.account ? f.balance : f.to_balance;
+      const bal = after == null ? "–" : `<span class="${after < 0 ? "amt-neg" : ""}">${fmt(after)}</span>`;
       return `<tr class="${cls}"${f.assumed ? ` title="Due after the last imported transaction: counted as paid"` : ""}>
-        <td>${esc(dateLabel(f.date))}</td><td>${esc(f.item)}</td><td>${esc(KIND_LABEL[f.kind] || f.kind)}${esc(src)}</td>
-        <td>${acct}</td><td class="num ${f.sign > 0 ? "amt-income" : ""}">${f.sign > 0 ? "+" : "−"}${fmt(f.amount)}</td><td class="num">${bal}</td></tr>`;
+        <td>${esc(dateLabel(f.date))}</td><td>${esc(f.item)}${f.item_note ? `<div class="note" style="margin:0">${esc(f.item_note)}</div>` : ""}</td><td>${esc(KIND_LABEL[f.kind] || f.kind)}${esc(src)}</td>
+        <td>${acct}</td><td class="num ${f.sign > 0 ? "amt-income" : ""}">${f.sign > 0 || !f.account && f.to_account ? "+" : "−"}${fmt(f.amount)}</td><td class="num">${bal}</td></tr>`;
     }).join("") + "</tbody></table>" : `<p class="empty" style="padding:12px">Nothing scheduled in the next ${d.days} days.</p>`;
   const off = Object.entries(d.off_balance);
   $("#cf-off").textContent = off.length ? "Not in any balance: " + off.map(([k, v]) => `${fmt(v)} ${k}`).join("; ") + "." : "";
