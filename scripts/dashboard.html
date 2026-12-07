@@ -215,7 +215,7 @@ ul.plain li { margin: 3px 0; }
         <p class="note" id="cf-off"></p>
       </div>
       <div class="card" style="margin-bottom:12px"><h2>By account</h2><p class="sub">From the ledger balance on the last imported day to the end of the period. Transfers between your own accounts count only if scheduled.</p><div id="cf-accounts"></div></div>
-      <div class="card" style="margin-bottom:12px"><h2>Needs a look</h2><p class="sub">Recent payments that were late, missed or a different amount.</p><div id="cf-look"></div></div>
+      <div class="card" style="margin-bottom:12px"><h2 id="cf-look-title">Needs a look</h2><p class="sub">Payments in these months that were late, missed or a different amount.</p><div id="cf-look"></div></div>
       <div class="card">
         <h2>Payment history</h2>
         <p class="sub">Each item per month, matched against the ledger. ok = on time and in full · pending = not due yet, or the data doesn't reach it · low/high = amount off (a card bill is low when below the statement minimum) · * = paid from another account.</p>
@@ -705,6 +705,8 @@ function renderCashflow(d) {
     "</tbody></table>" : `<p class="empty">No scheduled item moves a tracked account.</p>`;
 
   const c = d.check;
+  const span = c.months.length ? `${monthLabel(c.months[0])} – ${monthLabel(c.months[c.months.length - 1])}` : "";
+  $("#cf-look-title").innerHTML = "Needs a look" + (span ? ` <span class="muted" style="font-weight:400">· ${esc(span)}</span>` : "");
   $("#cf-look").innerHTML = c.needs_look.length ? `<ul class="plain">` + c.needs_look.map(p =>
     `<li>${statusTag(p)} <strong>${esc(p.item)}</strong>: due ${esc(dateLabel(p.due))}` +
     (p.expected != null ? `, expected ${p.minimum ? "minimum " : ""}${fmt(p.expected)}` : "") +
