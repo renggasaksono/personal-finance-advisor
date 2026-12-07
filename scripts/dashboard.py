@@ -113,9 +113,9 @@ def _payment(p: recurring.Payment) -> dict:
 def cashflow(conn: sqlite3.Connection, params: dict[str, str],
              today: date | None = None) -> dict:
     """Scheduled payments ahead (recurring.py upcoming) and how recent ones
-    went (recurring.py check). ?days= 7..365 ahead, ?months= 1..12 back."""
+    went (recurring.py check). ?days= 7..365 ahead (default 30), ?months= 1..12 back."""
     today = today or date.today()
-    days = _int_param(params, "days", 60, 7, 365)
+    days = _int_param(params, "days", 30, 7, 365)
     months = _int_param(params, "months", 4, 1, 12)
     out = {"today": today.isoformat(), "days": days, "has_items": False,
            "upcoming": [], "accounts": [], "off_balance": {}, "check": None}

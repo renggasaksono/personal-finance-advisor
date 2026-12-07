@@ -155,7 +155,7 @@ def test_cashflow_without_recurring_items(server):
     port, _ = server
     status, _, body = _get(port, "/api/cashflow?days=abc")
     data = json.loads(body)
-    assert status == 200 and data["has_items"] is False and data["days"] == 60
+    assert status == 200 and data["has_items"] is False and data["days"] == 30
     assert data["upcoming"] == [] and data["check"] is None
 
 
