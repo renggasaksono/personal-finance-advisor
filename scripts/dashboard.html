@@ -133,6 +133,7 @@ ul.plain li { margin: 3px 0; }
     <button role="tab" data-tab="property" aria-selected="false">Property</button>
   </nav>
   <div class="spacer"></div>
+  <button id="st-badge" class="tag st-warn" style="border:0;cursor:pointer" hidden title="Statements missing or not uploaded yet: see Accounts"></button>
   <span class="badge-local">Local only · read-only</span>
   <button id="theme" class="tag" style="border:0;cursor:pointer" title="Switch light / dark">Theme</button>
 </header>
@@ -231,6 +232,11 @@ ul.plain li { margin: 3px 0; }
       <h2>Accounts</h2>
       <p class="sub">Balance = starting balance + income − spending (card payments leave the paying account).</p>
       <div id="accounts"></div>
+    </div>
+    <div class="card" style="margin-bottom:12px">
+      <h2 id="st-title" style="scroll-margin-top:90px">Statements</h2>
+      <p class="sub">One statement a month per account, by the month it closes. <b>Missing</b>: a month between uploads with none. <b>Not uploaded yet</b>: the next one should be out by now (a few days after it closes).</p>
+      <div id="statements"></div>
     </div>
     <div class="card" style="margin-bottom:12px">
       <h2>Assets</h2>
@@ -578,6 +584,7 @@ function renderAccounts() {
     m.accounts.map(a => `<tr><td>${esc(a.name)}</td><td><span class="tag">${esc(a.type)}</span></td>
       <td class="muted" style="white-space:nowrap">${a.first ? esc(dateLabel(a.first)) + " – " + esc(dateLabel(a.last)) : "–"}</td><td class="num">${fmt(a.starting_balance)}</td>
       <td class="num">${a.balance == null ? `<span class="muted" title="Counted through its debts row">see Debts</span>` : fmt(a.balance)}</td></tr>`).join("") + "</tbody></table>";
+  renderStatements(m.statements || []);
   $("#assets").innerHTML = m.assets.length ? `<table><thead><tr><th>Asset</th><th>Type</th><th class="num">Bought for</th><th class="num">Value now</th><th class="num">Linked debt</th><th class="num">Equity</th></tr></thead><tbody>` +
     m.assets.map(a => `<tr><td>${esc(a.name)}${a.notes ? `<div class="note">${esc(a.notes)}</div>` : ""}</td><td><span class="tag">${esc(a.type)}</span></td>
       <td class="num">${a.acquired_value == null ? "–" : fmt(a.acquired_value)}${a.acquired_date ? `<div class="note">${esc(a.acquired_date)}</div>` : ""}</td>
@@ -597,6 +604,29 @@ function renderAccounts() {
       <div class="progress"><div style="width:${pct}%"></div></div></div>`;
   }).join("") : `<p class="empty">No goals yet. Add one with <code>setup.py goal add</code>.</p>`;
 }
+
+function statementTag(st) {
+  const tags = [];
+  if (st.missing.length) tags.push(`<span class="tag st-bad" title="${esc(st.missing.map(monthLabel).join(", "))}">${st.missing.length} missing</span>`);
+  if (st.due) tags.push(`<span class="tag st-warn" title="Closing around ${esc(dateLabel(st.next_end))}">not uploaded yet</span>`);
+  return tags.join(" ") || `<span class="tag st-ok">up to date</span>`;
+}
+function renderStatements(list) {
+  const todo = list.filter(st => st.status !== "ok");
+  const badge = $("#st-badge");
+  badge.hidden = !todo.length;
+  badge.textContent = todo.length + (todo.length === 1 ? " statement to check" : " statements to check");
+  $("#st-title").innerHTML = "Statements" + (todo.length ? ` <span class="muted" style="font-weight:400">· ${todo.length} need attention</span>` : "");
+  $("#statements").innerHTML = list.length ? `<table><thead><tr><th>Account</th><th>Statements</th><th>Latest closed</th><th>Status</th><th>Details</th></tr></thead><tbody>` +
+    list.map(st => `<tr><td>${esc(st.account)}${st.source_type && st.source_type !== "cc" && st.source_type !== "bank" && st.source_type !== "ewallet" ? ` <span class="tag">${esc(st.source_type)}</span>` : ""}</td>
+      <td class="muted" style="white-space:nowrap">${esc(monthLabel(st.first))} – ${esc(monthLabel(st.last))}</td>
+      <td class="muted" style="white-space:nowrap">${esc(dateLabel(st.last_end))}</td>
+      <td style="white-space:nowrap">${statementTag(st)}</td>
+      <td class="muted">${[st.missing.length ? "Missing " + esc(st.missing.map(monthShort).join(", ")) : "",
+        st.due ? "Next one closed around " + esc(dateLabel(st.next_end)) : ""].filter(Boolean).join(". ")}</td></tr>`).join("") + "</tbody></table>"
+    : `<p class="empty">No statements imported yet.</p>`;
+}
+$("#st-badge").addEventListener("click", () => { selectTab("accounts"); $("#st-title").scrollIntoView({ block: "start" }); });
 
 // ---- property ---------------------------------------------------------------------
 let PROPS = null;

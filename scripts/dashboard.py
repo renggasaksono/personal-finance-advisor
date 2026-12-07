@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import generate_snapshot as gs  # noqa: E402
 import recurring  # noqa: E402
 import rental  # noqa: E402
+import statement_coverage  # noqa: E402
 from init_db import DEFAULT_DB  # noqa: E402
 
 PAGE = Path(__file__).resolve().parent / "dashboard.html"
@@ -56,7 +57,7 @@ def overview(conn: sqlite3.Connection) -> dict:
     return {"months": snaps}
 
 
-def meta(conn: sqlite3.Connection) -> dict:
+def meta(conn: sqlite3.Connection, today: date | None = None) -> dict:
     balances = gs.account_balances(conn)
     debt_names = {r[0].strip().lower() for r in conn.execute("SELECT name FROM debts")}
     accounts = []
@@ -89,7 +90,8 @@ def meta(conn: sqlite3.Connection) -> dict:
     return {"accounts": accounts, "debts": debts, "goals": goals, "assets": assets,
             "categories": categories, "investments_total": investments,
             "assets_total": sum(a["current_est_value"] for a in assets),
-            "baseline_income": gs.baseline_income(conn)}
+            "baseline_income": gs.baseline_income(conn),
+            "statements": statement_coverage.statement_status(conn, today)}
 
 
 def properties(conn: sqlite3.Connection) -> dict:

@@ -124,6 +124,7 @@ Coverage changes with every import, so query it instead of trusting notes:
 sqlite3 data/finance.db "SELECT a.name, MIN(substr(t.date,1,7)), MAX(substr(t.date,1,7)), COUNT(DISTINCT substr(t.date,1,7)) FROM transactions t JOIN accounts a ON a.id=t.account_id GROUP BY a.name"
 sqlite3 data/finance.db "SELECT a.name, group_concat(substr(period_end,1,7),' ') FROM (SELECT * FROM statements ORDER BY period_end) s JOIN accounts a ON a.id=s.account_id GROUP BY a.name"
 .venv/bin/python scripts/categorize.py stats
+.venv/bin/python scripts/statement_coverage.py   # missing / not-yet-uploaded statements
 .venv/bin/python scripts/setup.py debt list    # also: account/asset/goal/budget list
 ```
 
@@ -134,6 +135,9 @@ empty goals/budgets are the usual "what's missing" answer.
 
 - `scripts/dashboard.py`: local read-only web UI on 127.0.0.1:8765 (DB opened
   `mode=ro`, Host-header check, no external requests). Don't publish it.
+- `scripts/statement_coverage.py`: per account, months with no statement between
+  uploads and whether the next one should be out by now. Read-only; the
+  dashboard shows it on Accounts (and a header badge).
 - `scripts/scrub.py`: redacts personal data from PDF/XLSX/CSV/DOCX/TXT into
   `data/scrubbed/` before anything is shared. `--check` verifies the output.
 - `scripts/setup.py`: accounts, debts, assets, goals, budgets, profile (no raw SQL).
