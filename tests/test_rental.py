@@ -338,6 +338,92 @@ def test_import_files_end_to_end(db_path, tmp_path, monkeypatch):
 
 
 # --------------------------------------------------------------------------
+# Costs above income: nothing paid, the shortfall moves to the next statement
+# --------------------------------------------------------------------------
+
+STATEMENT_A_SHORTFALL = """AP Detail
+Property Name : Apartment A Studio at Contoh City By Month : December 2030
+Travelio
+Bank : PT. BANK CONTOH TBK.
+Pendapatan Pemasaran
+Nomor Deskripsi Pendapatan Pemilik (Biaya Jasa) PPN
+Reservasi
+Total Pendapatan 0 0 0
+Hutang
+1 Hutang Atas Insurance 05/12/2030 -50,000 0 -5,500
+2 Hutang Atas WO-ROTPM-0000000002- -100,000 0 -11,000
+Ganti lampu kamar 11/12/2030
+Subtotal -150,000 0 -16,500
+Total Hutang -150,000 0 -16,500
+Jumlah Transfer 0
+Jumlah Transfer 0
+*Total Pendapatan - PPn Travelio - Total Hutang - PPn Travelio
+As of 31 Dec - Transferred to MS January 2031 -166,500
+Net Balance 0
+REMINDER!
+"""
+
+
+def _january(*costs):
+    """A January 2031 statement with rent 1,000,000 and the given (amount, VAT) costs."""
+    total, vat = sum(c[0] for c in costs), sum(c[1] for c in costs)
+    items = "\n".join(f"{i} Hutang Atas Biaya {a:,} 0 {v:,}" for i, (a, v) in enumerate(costs, 1))
+    return f"""AP Detail
+Property Name : Apartment A Studio at Contoh City By Month : January 2031
+Travelio
+Nomor Deskripsi Pendapatan Pemilik (Biaya Jasa) PPN
+1 Booking ID ABCD12345 1,000,000 0 0
+Total Pendapatan 1,000,000 0 0
+Hutang
+{items}
+Total Hutang {total:,} 0 {vat:,}
+Jumlah Transfer {1_000_000 + total + vat:,}
+"""
+
+
+def test_shortfall_is_stored_as_negative_payout(conn):
+    st = it.parse_statement(STATEMENT_A_SHORTFALL)
+    assert st["net_payout"] == -166_500
+    assert (st["paid_date"], st["paid_amount"]) == (None, None)
+    pid, _ = rental.get_or_create_property(conn, st["title"])
+    rental.store_statement(conn, pid, st)
+    assert _ledger_net(conn, pid, "2030-12") == -166_500
+
+
+@pytest.mark.parametrize("old, new", [
+    ("January 2031 -166,500", "January 2031 -166,000"),    # another amount
+    ("January 2031 -166,500", "February 2031 -166,500"),   # not the next month
+    ("As of 31 Dec - Transferred to MS January 2031 -166,500\n", ""),
+])
+def test_zero_transfer_needs_a_matching_carry_forward(old, new):
+    with pytest.raises(it.ParseError, match="Jumlah Transfer"):
+        it.parse_statement(STATEMENT_A_SHORTFALL.replace(old, new))
+
+
+@pytest.mark.parametrize("costs, error", [
+    ([(-150_000, -16_500)], 1),                                       # one line for the shortfall
+    ([(-50_000, -5_500), (-100_000, -11_000), (-10_000, -1_100)], 1),  # every line repeated
+    ([(-50_000, -5_500), (-10_000, -1_100)], 0),                      # only the monthly insurance
+])
+@pytest.mark.parametrize("together", [True, False])
+def test_next_statement_cannot_count_the_shortfall_twice(
+        db_path, tmp_path, monkeypatch, costs, error, together):
+    texts = {"dec.pdf": STATEMENT_A_SHORTFALL, "jan.pdf": _january(*costs)}
+    for name in texts:
+        (tmp_path / name).write_bytes(name.encode())
+    monkeypatch.setattr(it, "pdf_text", lambda p: texts[p.name])
+    conn = rental.connect(db_path)
+    log = []
+    batches = [["dec.pdf", "jan.pdf"]] if together else [["dec.pdf"], ["jan.pdf"]]
+    for names in batches:
+        counts = it.import_files(conn, [tmp_path / n for n in names], log=log.append)
+    assert counts["error"] == error
+    assert bool(log) == bool(error) and all("2030-12" in line for line in log)
+    assert conn.execute("SELECT COUNT(*) FROM property_statements").fetchone()[0] == 2 - error
+    conn.close()
+
+
+# --------------------------------------------------------------------------
 # CLIs and dashboard
 # --------------------------------------------------------------------------
 

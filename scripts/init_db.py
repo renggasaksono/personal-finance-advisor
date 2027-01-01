@@ -246,6 +246,8 @@ CREATE TABLE IF NOT EXISTS properties (
 
 -- One owner statement per property per month. Amounts are positive IDR:
 -- net_payout = rent_owner + reimbursements - fee_vat - deductions - deductions_vat.
+-- Negative when costs exceed income: nothing is paid and Travelio moves the
+-- shortfall to the next statement.
 -- rent_owner is already net of the operator's commission (shown separately).
 CREATE TABLE IF NOT EXISTS property_statements (
     id             INTEGER PRIMARY KEY,

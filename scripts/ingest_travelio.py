@@ -18,6 +18,12 @@ of the same month replaces the earlier version, except that a paid version is
 never replaced by an unpaid one. After importing, Travelio payouts already in
 your bank ledger are re-typed as transfers (see rental.py).
 
+A month whose costs exceed its income prints 'Jumlah Transfer 0' and moves the
+shortfall to the next statement ('Transferred to MS <month> <year> -N'). It is
+stored with a negative net payout, so the costs count in the month they
+happened. If the next statement then lists that shortfall as a deduction, it is
+rejected instead of counting the same costs twice.
+
 Usage:
     python scripts/ingest_travelio.py data/inbox/travelio/            # dry run
     python scripts/ingest_travelio.py data/inbox/travelio/ --commit
@@ -29,6 +35,7 @@ import argparse
 import hashlib
 import re
 import sys
+from collections import Counter
 from datetime import datetime
 from pathlib import Path
 
@@ -144,6 +151,24 @@ def _paid(text: str, month: str, net: int) -> tuple[str | None, int | None]:
     return f"{py}-{pm:02d}-{int(day):02d}", amount
 
 
+def _next_month(month: str) -> str:
+    y, m = int(month[:4]), int(month[5:7])
+    return f"{y + 1}-01" if m == 12 else f"{y}-{m + 1:02d}"
+
+
+def _carried_forward(text: str, month: str) -> int | None:
+    """Shortfall moved to the next month's statement (negative), from 'As of 31
+    Aug - Transferred to MS September 2030 -123,456'. None when not printed or
+    when it names another month."""
+    m = re.search(rf"Transferred to MS ([A-Za-z]+) (\d{{4}}) ({_NUM})\s*$", text, re.M)
+    if not m:
+        return None
+    mon = MONTHS.get(m.group(1).lower())
+    if not mon or f"{m.group(2)}-{mon:02d}" != _next_month(month):
+        return None
+    return _n(m.group(3))
+
+
 def parse_statement(text: str) -> dict:
     """Parse one owner statement. Raises ParseError when its lines don't add up
     to its printed totals."""
@@ -188,6 +213,9 @@ def parse_statement(text: str) -> dict:
     }
     computed = (st["rent_owner"] + st["reimbursements"] - st["fee_vat"]
                 - st["deductions"] - st["deductions_vat"])
+    if (st["net_payout"] == 0 and computed < 0
+            and _carried_forward(text, month) == computed):
+        st["net_payout"] = computed      # nothing paid out; the shortfall is owed
     if computed != st["net_payout"]:
         raise ParseError("Jumlah Transfer doesn't match income - VAT - deductions")
     st["paid_date"], st["paid_amount"] = _paid(text, month, st["net_payout"])
@@ -236,6 +264,40 @@ def collect(paths: list[Path]) -> list[Path]:
     return files
 
 
+def _cost_lines(lines) -> Counter:
+    """Deduction lines as a multiset of (owner amount, VAT)."""
+    return Counter((ln["amount"], ln["vat"]) for ln in lines if ln["kind"] in rental.CAT_BY_KIND)
+
+
+def _shortfalls(conn, docs: list[dict]) -> dict[tuple[str, str], tuple[int, Counter]]:
+    """{(listing key, month): (shortfall, its cost lines)} for statements with a
+    negative net payout, both stored ones and those in this batch."""
+    out = {}
+    for sid, key, month, net in conn.execute(
+            "SELECT s.id, p.listing_key, s.month, s.net_payout FROM property_statements s "
+            "JOIN properties p ON p.id=s.property_id WHERE s.net_payout < 0").fetchall():
+        lines = [dict(zip(("kind", "amount", "vat"), r)) for r in conn.execute(
+            "SELECT kind, amount, vat FROM property_statement_lines WHERE statement_id=?", (sid,))]
+        out[(key, month)] = (net, _cost_lines(lines))
+    for d in docs:
+        if d["net_payout"] < 0:
+            out[(rental.listing_key(d["title"]), d["month"])] = (d["net_payout"], _cost_lines(d["lines"]))
+    return out
+
+
+def _repeats_shortfall(doc: dict, shortfalls: dict) -> str | None:
+    """The previous month if `doc` deducts that month's shortfall again: as one
+    line for the whole amount, or by repeating every one of its cost lines."""
+    key = rental.listing_key(doc["title"])
+    for (k, month), (net, before) in shortfalls.items():
+        if k != key or _next_month(month) != doc["month"]:
+            continue
+        now = _cost_lines(doc["lines"])
+        if any(amount + vat == net for amount, vat in now) or not before - now:
+            return month
+    return None
+
+
 def import_files(conn, files: list[Path], commit: bool = True, log=print) -> dict:
     """Parse and store files. With commit=False nothing is written. Returns counts."""
     counts = {"statement": 0, "booking": 0, "bill_skipped": 0, "duplicate": 0,
@@ -264,6 +326,18 @@ def import_files(conn, files: list[Path], commit: bool = True, log=print) -> dic
         except ParseError as e:
             counts["error"] += 1
             log(f"  skipped {f.name}: {e}")
+
+    shortfalls = _shortfalls(conn, [d for _, _, kind, d in parsed if kind == "statement"])
+    kept = []
+    for item in parsed:
+        f, _, kind, doc = item
+        month = _repeats_shortfall(doc, shortfalls) if kind == "statement" else None
+        if month:
+            counts["error"] += 1
+            log(f"  skipped {f.name}: deducts the shortfall already counted in {month}")
+        else:
+            kept.append(item)
+    parsed = kept
 
     # Paid versions last, so they replace an unpaid download of the same month.
     parsed.sort(key=lambda x: (x[2] != "statement", bool(x[3].get("paid_date")), x[0].name))
