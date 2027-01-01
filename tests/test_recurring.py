@@ -504,6 +504,15 @@ def test_upcoming_balances_transfers_and_cards(conn, db_path, capsys, monkeypatc
     assert "Not in any balance: 65,000 on the card" in out
 
 
+def test_upcoming_untracked_payment_is_money_out(conn, db_path, capsys):
+    _setup(conn)
+    _sched(conn, "Loan", kind="loan", account_id=None, amount=750_000)
+    _sched(conn, "Streaming", kind="subscription", account_id=2, amount=65_000)
+    _run(db_path, "upcoming")
+    out = capsys.readouterr().out
+    assert "-750,000" in out and "-65,000" in out and "+" not in out
+
+
 def test_transfer_needs_kind_transfer(conn, db_path):
     _setup(conn)
     conn.commit()
@@ -538,3 +547,132 @@ def test_forecast_transfer_legs_follow_each_accounts_data(conn):
     assert summary[3]["end"] == 1_000_000 + 2 * 300_000 - 2 * 100_000
     assert summary[1]["end"] == 2_000_000 - 300_000 + 100_000
     assert rc.off_balance(flows) == {}
+
+
+# --------------------------------------------------------------------------
+# stop / resume / skip
+# --------------------------------------------------------------------------
+
+def _dues(conn, name, start, end):
+    return [d.isoformat() for d in rc.occurrences(rc._row(conn, name), start, end)]
+
+
+def _do(conn, *argv, today):
+    args = rc.build_parser().parse_args(list(argv))
+    args.fn(conn, args, today)
+
+
+Q1 = (date(2027, 1, 1), date(2027, 4, 30))
+
+
+def test_stop_and_resume_keep_the_end_date(conn, capsys):
+    _setup(conn)
+    _sched(conn, "Loan", kind="loan", end_date="2027-04-10")
+    _do(conn, "stop", "loan", "--from", "2027-02-01", today=date(2027, 1, 5))
+    assert _dues(conn, "Loan", *Q1) == ["2027-01-10"]
+    # Back from 20 March: February and March stay out, the plan's own end is kept.
+    _do(conn, "resume", "Loan", "--from", "2027-03-20", today=date(2027, 3, 20))
+    assert _dues(conn, "Loan", *Q1) == ["2027-01-10", "2027-04-10"]
+    assert "next due 2027-04-10" in capsys.readouterr().out
+    with pytest.raises(SetupError, match="isn't stopped"):
+        _do(conn, "resume", "Loan", today=date(2027, 3, 20))
+
+
+def test_stop_defaults_to_today_and_leaves_the_forecast(conn):
+    _setup(conn)
+    _sched(conn, "Salary", kind="income", frequency="semimonthly", due_day=1, due_day2=15)
+    _txn(conn, "2026-12-30", 1, "X")
+    today = date(2027, 1, 1)
+    assert len(rc.forecast(conn, today, 30)[0]) == 2
+    _do(conn, "stop", "Salary", today=today)
+    assert rc.forecast(conn, today, 30)[0] == []
+    assert rc.payment_list(conn, today, 30)["rows"] == []
+
+
+def test_resume_reactivates_an_inactive_item(conn):
+    _setup(conn)
+    _sched(conn, "Gym", active=0)
+    _do(conn, "resume", "Gym", today=date(2027, 1, 5))
+    assert rc._row(conn, "Gym")["active"] == 1
+
+
+def test_skip_next_then_undo(conn):
+    _setup(conn)
+    _sched(conn, "Phone")
+    today = date(2027, 1, 5)
+    _do(conn, "skip", "Phone", today=today)
+    _do(conn, "skip", "Phone", "--on", "2027-03-10", today=today)
+    assert _dues(conn, "Phone", *Q1) == ["2027-02-10", "2027-04-10"]
+    _do(conn, "skip", "Phone", "--on", "2027-01-10", "--undo", today=today)
+    assert _dues(conn, "Phone", *Q1) == ["2027-01-10", "2027-02-10", "2027-04-10"]
+    _do(conn, "skip", "Phone", "--undo", today=today)
+    assert len(_dues(conn, "Phone", *Q1)) == 4
+    with pytest.raises(SetupError, match="isn't due on 2027-01-11"):
+        _do(conn, "skip", "Phone", "--on", "2027-01-11", today=today)
+    with pytest.raises(SetupError, match="no skipped payment"):
+        _do(conn, "skip", "Phone", "--undo", today=today)
+
+
+def test_skip_semimonthly_leaves_the_other_day(conn):
+    _setup(conn)
+    _sched(conn, "Salary", kind="income", frequency="semimonthly", due_day=1, due_day2=15)
+    _do(conn, "skip", "Salary", today=date(2027, 1, 2))
+    assert _dues(conn, "Salary", date(2027, 1, 1), date(2027, 1, 31)) == ["2027-01-01"]
+
+
+def test_skipped_and_stopped_payments_are_not_missed(conn):
+    _setup(conn)
+    _sched(conn, "Power", match_pattern="pln power")
+    _txn(conn, "2027-04-28", 1, "LATEST")
+    _txn(conn, "2027-01-10", 1_000_000, "PLN POWER")
+    _do(conn, "skip", "Power", "--on", "2027-02-10", today=date(2027, 1, 20))
+    _do(conn, "stop", "Power", "--from", "2027-03-01", today=date(2027, 1, 20))
+    pays = rc.payment_status(conn, rc._row(conn, "Power"), *Q1)
+    assert [(p.due.isoformat(), p.status) for p in pays] == [("2027-01-10", "ok")]
+
+
+def test_stop_and_skip_apply_to_card_statements(conn):
+    _bill_setup(conn)
+    item = dict(_bill_item(conn))
+    due = rc.due_for(conn, item, date(2026, 1, 1)).date       # from the statement
+    assert due is not None
+    later = rc.due_for(conn, {**item, "skips": {due.isoformat()}}, due)
+    assert later.date > due and later.source == "estimated"
+    assert rc.due_for(conn, {**item, "stopped_from": due.isoformat()}, due).date is None
+
+
+def test_list_names_stopped_items(conn, db_path, capsys):
+    _setup(conn)
+    _sched(conn, "Gym", stopped_from="2020-01-01")
+    _sched(conn, "Phone")
+    _run(db_path, "list")
+    out = capsys.readouterr().out
+    assert "Stopped ('resume' brings one back): Gym" in out and "Phone" in out
+
+
+def _before_stop_and_skip(conn):
+    """Put the schedule tables back to how they were before stop and skip (rebuilt:
+    older SQLite can't DROP COLUMN from a table whose SQL has comments)."""
+    sql = conn.execute("SELECT sql FROM sqlite_master WHERE name='recurring_items'").fetchone()[0]
+    sql = "\n".join(line.split("--")[0] for line in sql.splitlines())
+    sql = sql.replace("stopped_from  TEXT", "").rstrip().rstrip(")").rstrip().rstrip(",") + ")"
+    rows = conn.execute("SELECT * FROM recurring_items").fetchall()
+    conn.execute("DROP TABLE recurring_skips")
+    conn.execute("DROP TABLE recurring_items")
+    conn.execute(sql)
+    for r in rows:
+        conn.execute(f"INSERT INTO recurring_items VALUES ({','.join('?' * (len(r) - 1))})", r[:-1])
+    conn.commit()
+
+
+def test_migrate_adds_stop_and_skip(conn, db_path, monkeypatch):
+    import migrate
+    _setup(conn)
+    _sched(conn, "Phone")
+    _before_stop_and_skip(conn)
+    with pytest.raises(SetupError, match="migrate.py"):
+        _run(db_path, "stop", "Phone")
+    monkeypatch.setattr("sys.argv", ["migrate.py", "--db", str(db_path)])
+    migrate.main()
+    _run(db_path, "stop", "Phone")
+    _run(db_path, "remove", "Phone")

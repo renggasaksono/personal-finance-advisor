@@ -187,6 +187,9 @@ def main() -> None:
             conn.execute("ALTER TABLE recurring_items ADD COLUMN to_account_id "
                          "INTEGER REFERENCES accounts(id) ON DELETE SET NULL")
             print("  added recurring_items.to_account_id.")
+        if "stopped_from" not in _columns(conn, "recurring_items"):
+            conn.execute("ALTER TABLE recurring_items ADD COLUMN stopped_from TEXT")
+            print("  added recurring_items.stopped_from.")
         stmt_cols = _columns(conn, "statements")
         for col, decl in (("statement_date", "TEXT"), ("due_date", "TEXT"),
                           ("balance_due", "INTEGER"), ("minimum_payment", "INTEGER")):

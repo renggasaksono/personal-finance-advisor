@@ -84,10 +84,13 @@ python scripts/categorize.py set "Warung Tegal" "Household"
 python scripts/categorize.py review          # interactive
 python scripts/categorize.py stats
 
-# 3b. Recurring payments and income (the schedule for a cashflow forecast)
+# 3b. Recurring payments and income (the schedule behind the Upcoming list)
 python scripts/recurring.py detect           # suggests items + prints an 'add' command for each
 python scripts/recurring.py add "Phone" --kind bill --account "Card A" --day 15 --amount 250rb --mode average --pattern "mobile co"
 python scripts/recurring.py add "Car loan" --kind loan --account "BCA Checking" --day 25 --amount 3jt --remaining 8
+python scripts/recurring.py stop "Salary"     # it ended: no more payments (--from DATE); 'resume' brings it back
+python scripts/recurring.py skip "Phone"      # leave out the next one only (--on DATE, --undo)
+python scripts/recurring.py set "Phone" --amount 275rb   # new amount or --day
 python scripts/recurring.py check            # paid / late / missed, last 4 months
 python scripts/recurring.py upcoming         # next 45 days with running balance per account
 python scripts/recurring.py list             # next due date + monthly totals; card bills
@@ -111,10 +114,10 @@ python scripts/dashboard.py          # opens http://127.0.0.1:8765 ; Ctrl+C to s
   to see its transactions); budgets.
 - **Transactions:** filter by month, account, type and category (including
   uncategorized), search descriptions, with totals.
-- **Cash flow:** scheduled payments and income for the next 30–180 days
-  (from `recurring.py`) with each account's balance after them and the
-  accounts that would go below zero; payments that were late, missed or off;
-  and a per-month payment history.
+- **Upcoming:** a plain list of scheduled payments and income for the next
+  30–90 days (from `recurring.py`), with what was stopped or skipped. Change it
+  with `recurring.py stop` / `resume` / `skip` / `set`. Balances after each
+  payment and the paid/late history: `recurring.py upcoming` and `check`.
 - **Accounts & goals:** balances per account, debts, goals.
 - **Property:** per rental apartment: rent, Travelio fee, deductions,
   reimbursements, payout, your own costs, net income, nights and occupancy per
@@ -156,7 +159,7 @@ python scripts/dropbox_sync.py pull --folder /Finance/Inbox --account "BCA Check
 | `reconcile.py` | Report/remove fuzzy cross-source duplicate transactions |
 | `ingest_travelio.py` | Travelio owner statements + booking reports (PDF) → per-apartment tables and the `Travelio` ledger account |
 | `rental.py` | Rental properties: own-cost tags/rules, payout reconciliation, per-property monthly report |
-| `dashboard.py` | Local read-only web dashboard: overview charts, filterable transactions, cash flow, accounts, debts, goals, rental property |
+| `dashboard.py` | Local read-only web dashboard: overview charts, filterable transactions, upcoming payments, accounts, debts, goals, rental property |
 | `generate_snapshot.py` | Monthly rollup → `snapshots` (income/expense/net worth/goals) |
 | `export_analysis.py` | Snapshots → paste-ready, Indonesia-localized Claude prompt |
 | `dropbox_sync.py` | Pull sheets/receipts/PDFs from a Dropbox folder into the pipeline |

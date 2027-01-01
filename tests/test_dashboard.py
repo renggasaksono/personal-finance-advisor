@@ -152,61 +152,49 @@ def test_transactions_month_range(server):
     assert d["count"] == 1
 
 
-def test_cashflow_without_recurring_items(server):
+def test_upcoming_without_recurring_items(server):
     port, _ = server
-    status, _, body = _get(port, "/api/cashflow?days=abc")
+    status, _, body = _get(port, "/api/upcoming?days=abc")
     data = json.loads(body)
     assert status == 200 and data["has_items"] is False and data["days"] == 30
-    assert data["upcoming"] == [] and data["check"] is None
+    assert data["rows"] == [] and data["stopped"] == []
 
 
-def test_cashflow_forecast_and_history(conn, db_path):
-    from datetime import date
-
-    from test_recurring import _sched, _setup, _txn
-    _setup(conn)
-    conn.execute("UPDATE accounts SET starting_balance = 500000 WHERE id = 3")
-    _txn(conn, "2026-12-03", 3_500_000, "OPENING", ttype="income")  # 2M after Power
-    _txn(conn, "2026-12-03", 1, "X", account=3, ttype="income")
-    _txn(conn, "2026-11-13", 1_500_000, "PLN POWER NOV")          # 3 days late
-    _sched(conn, "Salary", kind="income", amount=5_000_000, due_day=15,
-           notes="Forecast: typical amount")
-    _sched(conn, "Power", amount=1_500_000, due_day=10, match_pattern="pln power")
-    _sched(conn, "Top up B", kind="transfer", amount=1_000_000, due_day=12, to_account_id=3)
-    _sched(conn, "Streaming", kind="subscription", account_id=2, amount=65_000, due_day=11)
-    ro = dashboard.connect_ro(db_path)
-    data = dashboard.cashflow(ro, {"days": "20", "months": "1"}, today=date(2026, 12, 6))
-    assert ro.row_factory is sqlite3.Row          # the shared connection is left alone
-    json.dumps(data)
-    assert data["has_items"] and data["days"] == 20
-    rows = {r["item"]: r for r in data["upcoming"]}
-    # Bank A: 2M - 1.5M (10th) - 1M (12th) = -0.5M, then + 5M salary.
-    assert rows["Power"]["balance"] == 500_000 and rows["Power"]["account"] == "Bank A"
-    assert rows["Top up B"]["balance"] == -500_000
-    assert rows["Top up B"]["to_account"] == "Bank B" and rows["Top up B"]["to_balance"] == 1_500_001
-    assert rows["Salary"]["sign"] == 1 and rows["Salary"]["balance"] == 4_500_000
-    assert rows["Salary"]["item_note"] == "Forecast: typical amount"
-    assert rows["Power"]["item_note"] == ""
-    assert rows["Streaming"]["account"] is None and rows["Streaming"]["balance"] is None
-    accts = {a["name"]: a for a in data["accounts"]}
-    assert accts["Bank A"]["lowest"] == -500_000 and accts["Bank A"]["lowest_date"] == "2026-12-12"
-    assert accts["Bank B"]["lowest"] == 500_001 and accts["Bank B"]["end"] == 1_500_001
-    assert data["off_balance"] == {"on the card; paid with its bill": 65_000}
-    check = data["check"]
-    assert check["months"] == ["2026-11", "2026-12"]
-    power = next(r for r in check["items"] if r["name"] == "Power")
-    assert power["cells"]["2026-11"]["status"] == "ok"            # within the 3-day grace
-    assert power["cells"]["2026-11"]["paid_date"] == "2026-11-13"
-    assert "2026-12" not in power["cells"]                       # due after today
-    assert "Salary" in check["unmatched"]
-
-
-def test_cashflow_days_clamped(conn, db_path):
+def test_upcoming_list_and_totals(conn, db_path):
     from datetime import date
 
     from test_recurring import _sched, _setup
     _setup(conn)
+    _sched(conn, "Salary", kind="income", amount=5_000_000, due_day=15)
+    _sched(conn, "Side job", kind="income", amount=900_000, due_day=20, stopped_from="2026-12-01")
+    _sched(conn, "Power", amount=1_500_000, due_day=6)
+    _sched(conn, "Top up B", kind="transfer", amount=1_000_000, due_day=12, to_account_id=3)
+    _sched(conn, "Streaming", kind="subscription", account_id=2, amount=65_000, due_day=11)
+    gym = _sched(conn, "Gym", amount=400_000, due_day=14)
+    conn.execute("INSERT INTO recurring_skips VALUES (?, '2026-12-14')", (gym["id"],))
+    conn.commit()
+    ro = dashboard.connect_ro(db_path)
+    data = dashboard.upcoming(ro, {"days": "20"}, today=date(2026, 12, 6))
+    assert ro.row_factory is sqlite3.Row          # the shared connection is left alone
+    json.dumps(data)
+    assert [(r["date"][8:], r["item"], r["flow"]) for r in data["rows"]] == [
+        ("06", "Power", "out"), ("11", "Streaming", "card"), ("12", "Top up B", "move"),
+        ("15", "Salary", "in")]
+    assert data["rows"][2]["to_account"] == "Bank B"
+    # Card charges and own-account moves aren't counted.
+    assert data["total_in"] == 5_000_000 and data["total_out"] == 1_500_000
+    assert data["stopped"] == [{"item": "Side job", "from": "2026-12-01"}]
+    assert data["skipped"] == [{"item": "Gym", "date": "2026-12-14"}]
+
+
+def test_upcoming_works_before_migration(conn, db_path):
+    """A DB without the stop/skip columns still lists its schedule."""
+    from datetime import date
+
+    from test_recurring import _before_stop_and_skip, _sched, _setup
+    _setup(conn)
     _sched(conn, "Power")
-    data = dashboard.cashflow(dashboard.connect_ro(db_path), {"days": "9999", "months": "0"},
+    _before_stop_and_skip(conn)
+    data = dashboard.upcoming(dashboard.connect_ro(db_path), {"days": "9999"},
                               today=date(2026, 12, 6))
-    assert data["days"] == 365 and len(data["check"]["months"]) == 2
+    assert data["days"] == 365 and len(data["rows"]) == 12

@@ -226,7 +226,15 @@ CREATE TABLE IF NOT EXISTS recurring_items (
     debt_id       INTEGER REFERENCES debts(id) ON DELETE SET NULL,
     match_pattern TEXT,
     active        INTEGER NOT NULL DEFAULT 1,
-    notes         TEXT
+    notes         TEXT,
+    stopped_from  TEXT                    -- no payments on or after this date (recurring.py stop)
+);
+
+-- One payment of a recurring item that won't happen (recurring.py skip).
+CREATE TABLE IF NOT EXISTS recurring_skips (
+    item_id  INTEGER NOT NULL REFERENCES recurring_items(id) ON DELETE CASCADE,
+    due_date TEXT    NOT NULL,
+    PRIMARY KEY (item_id, due_date)
 );
 
 -- ===== Rental property (managed by an operator such as Travelio) ==========
@@ -339,6 +347,7 @@ _DROP_ORDER = [
     "property_statements",
     "properties",
     "statements",
+    "recurring_skips",
     "recurring_items",
     "debts",
     "assets",

@@ -149,6 +149,10 @@ empty goals/budgets are the usual "what's missing" answer.
   date and minimum from the card's latest statement (`statements.due_date`,
   `balance_due`, `minimum_payment`, filled at import). For statements imported
   before that: `ingest_pdf.py data/archive/<card> --backfill` (dry run first).
+  When something ends or pauses, use `stop`/`resume`/`skip` (DB writes) rather than
+  `remove`, `--inactive` or editing the end date: the history and the plan's own
+  end date stay. The dashboard's Upcoming tab is the plain list (`payment_list`);
+  balances and history are CLI only.
   `check` (paid/late/missed) and `upcoming` (forecast) only read. `upcoming`
   counts scheduled items only, so an account funded by an unscheduled transfer
   shows as short: schedule it with `--kind transfer --to ACCOUNT`.
