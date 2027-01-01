@@ -504,6 +504,15 @@ def test_upcoming_balances_transfers_and_cards(conn, db_path, capsys, monkeypatc
     assert "Not in any balance: 65,000 on the card" in out
 
 
+def test_upcoming_untracked_payment_is_money_out(conn, db_path, capsys):
+    _setup(conn)
+    _sched(conn, "Loan", kind="loan", account_id=None, amount=750_000)
+    _sched(conn, "Streaming", kind="subscription", account_id=2, amount=65_000)
+    _run(db_path, "upcoming")
+    out = capsys.readouterr().out
+    assert "-750,000" in out and "-65,000" in out and "+" not in out
+
+
 def test_transfer_needs_kind_transfer(conn, db_path):
     _setup(conn)
     conn.commit()

@@ -1315,7 +1315,8 @@ def upcoming_cmd(conn, a, today: date | None = None) -> None:
         flag = " ".join(x for x in (
             f.note, "BELOW ZERO" if bal is not None and bal < 0 else "") if x)
         table.append((when, f.item, f.kind, where,
-                      f"{'+' if f.sign > 0 or acct == f.to_account_id else '-'}{f.amount:,}",
+                      f"{'+' if f.sign > 0 or (acct is not None and acct == f.to_account_id) else '-'}"
+                      f"{f.amount:,}",
                       _fmt(bal) if bal is not None else "-", flag))
     if not table:
         print(f"Nothing scheduled in the next {a.days} days.")
