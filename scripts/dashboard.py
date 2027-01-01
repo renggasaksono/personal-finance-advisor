@@ -106,52 +106,20 @@ def _int_param(params: dict[str, str], key: str, default: int, lo: int, hi: int)
         return default
 
 
-def _payment(p: recurring.Payment) -> dict:
-    return {"due": p.due.isoformat(), "expected": p.expected, "status": p.status,
-            "paid": p.paid, "paid_date": p.paid_date.isoformat() if p.paid_date else None,
-            "days_late": p.days_late, "minimum": p.minimum, "paid_from": p.paid_from}
-
-
-def cashflow(conn: sqlite3.Connection, params: dict[str, str],
+def upcoming(conn: sqlite3.Connection, params: dict[str, str],
              today: date | None = None) -> dict:
-    """Scheduled payments ahead (recurring.py upcoming) and how recent ones
-    went (recurring.py check). ?days= 7..365 ahead (default 30), ?months= 1..12 back."""
+    """Scheduled payments and income from today on. ?days= 7..365 ahead (default 30)."""
     today = today or date.today()
     days = _int_param(params, "days", 30, 7, 365)
-    months = _int_param(params, "months", 4, 1, 12)
     out = {"today": today.isoformat(), "days": days, "has_items": False,
-           "upcoming": [], "accounts": [], "off_balance": {}, "check": None}
+           "rows": [], "stopped": [], "skipped": [], "total_in": 0, "total_out": 0}
     if not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
                         "AND name='recurring_items'").fetchone():
         return out
-    if not conn.execute("SELECT 1 FROM recurring_items WHERE active = 1").fetchone():
-        return out
-    out["has_items"] = True
-    names = {r[0]: r[1] for r in conn.execute("SELECT id, name FROM accounts")}
-    flows, balances, as_of = recurring.forecast(conn, today, days)
-    steps, summary = recurring.simulate(flows, balances, as_of, today)
-    out["upcoming"] = [{
-        "date": st.flow.date.isoformat(), "item": st.flow.item, "kind": st.flow.kind,
-        "amount": st.flow.amount, "sign": st.flow.sign, "source": st.flow.source,
-        "note": st.flow.note, "item_note": st.flow.item_note,
-        "assumed": st.flow.date < today,
-        "account": names.get(st.flow.account_id), "balance": st.balance,
-        "to_account": names.get(st.flow.to_account_id), "to_balance": st.to_balance,
-    } for st in steps]
-    out["accounts"] = sorted(({
-        "name": names[a], "as_of": s["as_of"].isoformat(), "start": s["start"],
-        "in": s["in"], "out": s["out"], "end": s["end"], "lowest": s["lowest"],
-        "lowest_date": s["lowest_date"].isoformat(),
-    } for a, s in summary.items()), key=lambda r: r["name"])
-    out["off_balance"] = recurring.off_balance(flows)
-    grid = recurring.check_grid(conn, today, months)
-    out["check"] = {
-        "months": grid["months"], "unmatched": grid["unmatched"],
-        "items": [{"name": r["name"], "kind": r["kind"],
-                   "cells": {m: _payment(p) for m, p in r["cells"].items()}}
-                  for r in grid["items"]],
-        "needs_look": [{"item": n, **_payment(p)} for n, p in grid["needs_look"]],
-    }
+    out.update(recurring.payment_list(conn, today, days))
+    out["has_items"] = bool(conn.execute("SELECT 1 FROM recurring_items").fetchone())
+    for key, flow in (("total_in", "in"), ("total_out", "out")):
+        out[key] = sum(r["amount"] or 0 for r in out["rows"] if r["flow"] == flow)
     return out
 
 
@@ -200,7 +168,7 @@ def make_handler(conn: sqlite3.Connection, port: int):
         "/api/meta": lambda q: meta(conn),
         "/api/transactions": lambda q: transactions(conn, q),
         "/api/properties": lambda q: properties(conn),
-        "/api/cashflow": lambda q: cashflow(conn, q),
+        "/api/upcoming": lambda q: upcoming(conn, q),
     }
 
     class Handler(BaseHTTPRequestHandler):

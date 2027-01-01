@@ -88,15 +88,10 @@ td.muted, .muted { color: var(--text-muted); }
 .tag.income { color: var(--good-text); }
 .tag.uncat { color: var(--critical); }
 .amt-income { color: var(--good-text); }
-.amt-neg { color: var(--critical); }
 .tag.st-ok { color: var(--good-text); }
 .tag.st-bad { color: var(--critical); }
 .tag.st-warn { color: var(--warning-text); }
-.tag.st-pending { color: var(--text-muted); background: none; border: 1px solid var(--border); }
-tr.assumed td { color: var(--text-muted); }
-tr.today td { border-top: 2px solid var(--axis); }
-ul.plain { margin: 0; padding-left: 18px; font-size: 13px; }
-ul.plain li { margin: 3px 0; }
+tr.quiet td { color: var(--text-muted); }
 .amt-transfer { color: var(--text-muted); }
 .table-wrap { max-height: 70vh; overflow: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--surface-1); }
 .totals { display: flex; gap: 18px; flex-wrap: wrap; font-size: 13px; color: var(--text-secondary); margin: 0 0 10px; }
@@ -128,7 +123,7 @@ ul.plain li { margin: 3px 0; }
   <nav role="tablist">
     <button role="tab" data-tab="overview" aria-selected="true">Overview</button>
     <button role="tab" data-tab="transactions" aria-selected="false">Transactions</button>
-    <button role="tab" data-tab="cashflow" aria-selected="false">Cash flow</button>
+    <button role="tab" data-tab="upcoming" aria-selected="false">Upcoming</button>
     <button role="tab" data-tab="accounts" aria-selected="false">Accounts &amp; goals</button>
     <button role="tab" data-tab="property" aria-selected="false">Property</button>
   </nav>
@@ -199,31 +194,23 @@ ul.plain li { margin: 3px 0; }
     <p class="note" id="tx-note"></p>
   </section>
 
-  <section id="tab-cashflow" hidden>
+  <section id="tab-upcoming" hidden>
     <div class="controls">
-      <label class="ctl">Look ahead <select id="cf-days">
+      <label class="ctl">Look ahead <select id="up-days">
         <option value="30" selected>30 days</option><option value="60">60 days</option>
-        <option value="90">90 days</option><option value="180">180 days</option>
+        <option value="90">90 days</option>
       </select></label>
     </div>
-    <div id="cf-empty" hidden></div>
-    <div id="cf-body">
-      <div class="tiles" id="cf-tiles"></div>
-      <div class="card" style="margin-bottom:12px">
-        <h2>Coming up</h2>
-        <p class="sub">Scheduled payments and income (recurring.py), with each account's balance after it. Grey rows fall between the account's last imported transaction and today, so they're counted as already paid. Day-to-day spending isn't included.</p>
-        <div class="table-wrap" id="cf-upcoming"></div>
-        <p class="note" id="cf-off"></p>
-      </div>
-      <div class="card" style="margin-bottom:12px"><h2>By account</h2><p class="sub">From the ledger balance on the last imported day to the end of the period. Transfers between your own accounts count only if scheduled.</p><div id="cf-accounts"></div></div>
-      <div class="card" style="margin-bottom:12px"><h2 id="cf-look-title">Needs a look</h2><p class="sub">Payments in these months that were late, missed or a different amount.</p><div id="cf-look"></div></div>
-      <div class="card">
-        <h2>Payment history</h2>
-        <p class="sub">Each item per month, matched against the ledger. ok = on time and in full · pending = not due yet, or the data doesn't reach it · low/high = amount off (a card bill is low when below the statement minimum) · * = paid from another account.</p>
-        <div class="table-wrap" id="cf-history"></div>
-        <p class="note" id="cf-unmatched"></p>
-      </div>
-    </div>
+    <div class="totals" id="up-totals"></div>
+    <div class="table-wrap" id="up-list" style="max-height:none"></div>
+    <p class="note" id="up-off"></p>
+    <details class="tbl"><summary>How to change this list</summary>
+      <table style="margin-top:6px"><tbody>
+        <tr><td>It ended (no more income, cancelled)</td><td><code>recurring.py stop "NAME"</code></td></tr>
+        <tr><td>It's back</td><td><code>recurring.py resume "NAME"</code></td></tr>
+        <tr><td>Not this time, but keep the rest</td><td><code>recurring.py skip "NAME"</code></td></tr>
+        <tr><td>New amount or day</td><td><code>recurring.py set "NAME" --amount 275rb --day 20</code></td></tr>
+      </tbody></table></details>
   </section>
 
   <section id="tab-accounts" hidden>
@@ -669,85 +656,36 @@ function renderProperty() {
 }
 $("#pr-prop").addEventListener("change", renderProperty);
 
-// ---- cash flow --------------------------------------------------------------------
+// ---- upcoming payments --------------------------------------------------------------
 const KIND_LABEL = { income: "Income", bill: "Bill", subscription: "Subscription", loan: "Loan",
   card_bill: "Card bill", transfer: "Transfer" };
-const ON_CARD = "on the card; paid with its bill";
-function statusTag(p) {
-  const cls = p.status === "ok" ? "st-ok" : p.status === "pending" ? "st-pending"
-    : /missed|late/.test(p.status) ? "st-bad" : "st-warn";
-  const text = (p.status.startsWith("late") ? p.status.replace("late", `late ${p.days_late}d`) : p.status)
-    + (p.paid_from ? "*" : "");
-  const exp = p.expected == null ? "" : `expected ${p.minimum ? "minimum " : ""}${fmt(p.expected)}`;
-  const got = p.paid_date ? `paid ${fmt(p.paid)} on ${dateLabel(p.paid_date)}` + (p.paid_from ? ` from ${p.paid_from}` : "")
-    : (p.status === "pending" ? "" : "no payment found");
-  const title = [`Due ${dateLabel(p.due)}`, exp, got].filter(Boolean).join(" · ");
-  return `<span class="tag ${cls}" title="${esc(title)}">${esc(text)}</span>`;
+async function loadUpcoming() {
+  try { renderUpcoming(await api("/api/upcoming?days=" + encodeURIComponent($("#up-days").value))); }
+  catch (e) { showError(e); }
 }
-async function loadCashflow() {
-  try {
-    const d = await api("/api/cashflow?days=" + encodeURIComponent($("#cf-days").value));
-    renderCashflow(d);
-  } catch (e) { showError(e); }
+function renderUpcoming(d) {
+  $("#up-totals").innerHTML = d.has_items ? `<span>Coming in <b>${fmt(d.total_in)}</b></span><span>Going out <b>${fmt(d.total_out)}</b></span>
+    <span class="muted">Grey rows aren't counted: moves between your own accounts, and card charges (paid with the card bill).</span>` : "";
+  let month = "";
+  $("#up-list").innerHTML = d.rows.length ? `<table><tbody>` + d.rows.map(r => {
+    const m = r.date.slice(0, 7);
+    const head = m === month ? "" : `<tr><th colspan="4" scope="colgroup">${esc(monthLabel(m))}</th></tr>`;
+    month = m;
+    const quiet = r.flow === "move" || r.flow === "card";
+    const where = [r.account, r.to_account].filter(Boolean).map(esc).join(" → ");
+    const approx = r.source === "estimated" ? " · date estimated" : r.source === "statement" ? " · from the statement" : "";
+    const sign = r.amount == null || r.flow === "move" ? "" : r.flow === "in" ? "+" : "−";
+    return head + `<tr class="${quiet ? "quiet" : ""}"><td style="white-space:nowrap">${r.date === d.today ? "Today" : +r.date.slice(8, 10) + " " + MONTHS[+m.slice(5) - 1]}</td>
+      <td>${esc(r.item)}</td><td class="muted">${esc(KIND_LABEL[r.kind] || r.kind)}${where ? " · " + where : ""}${approx}</td>
+      <td class="num ${r.flow === "in" ? "amt-income" : ""}">${sign}${fmt(r.amount)}</td></tr>`;
+  }).join("") + "</tbody></table>" : `<p class="empty" style="padding:12px">${d.has_items ? `Nothing scheduled in the next ${d.days} days.`
+    : "No recurring payments yet. Find candidates with <code>recurring.py detect</code>."}</p>`;
+  const off = [];
+  if (d.stopped.length) off.push("Stopped: " + d.stopped.map(s => s.item + (s.from ? ` (from ${dateLabel(s.from)})` : "")).join(", ") + ".");
+  if (d.skipped.length) off.push("Skipped: " + d.skipped.map(s => `${s.item} (${dateLabel(s.date)})`).join(", ") + ".");
+  $("#up-off").textContent = off.join(" ");
 }
-function renderCashflow(d) {
-  $("#cf-empty").hidden = d.has_items; $("#cf-body").hidden = !d.has_items;
-  if (!d.has_items) {
-    $("#cf-empty").innerHTML = `<p class="empty">No recurring payments yet. Find candidates with <code>recurring.py detect</code> and add them with <code>recurring.py add</code>.</p>`;
-    return;
-  }
-  const ahead = d.upcoming.filter(f => !f.assumed);
-  const cashOut = f => f.sign < 0 && f.note !== ON_CARD && !(f.kind === "transfer" && f.to_account);
-  const moneyIn = ahead.filter(f => f.sign > 0).reduce((s, f) => s + f.amount, 0);
-  const moneyOut = ahead.filter(cashOut).reduce((s, f) => s + f.amount, 0);
-  const next = ahead.find(cashOut);
-  const short = d.accounts.filter(a => a.lowest < 0);
-  $("#cf-tiles").innerHTML = [
-    ["Coming in", fmt(moneyIn), `Scheduled income, next ${d.days} days`],
-    ["Going out", fmt(moneyOut), "Bills, loans and card bills (card charges are inside their bill)"],
-    ["Next payment", next ? fmt(next.amount) : "–", next ? `${next.item} · ${dateLabel(next.date)}` : "Nothing scheduled"],
-    ["Accounts going short", String(short.length), short.length ? short.map(a => a.name).join(", ") : "Every account stays above zero"],
-  ].map(([k, v, s]) => `<div class="tile"><div class="k">${k}</div><div class="v">${esc(v)}</div><div class="s">${esc(s)}</div></div>`).join("");
-
-  let todayMarked = false;
-  $("#cf-upcoming").innerHTML = d.upcoming.length ? `<table><thead><tr><th>Date</th><th>Item</th><th>Kind</th><th>Account</th><th class="num">Amount</th><th class="num">Balance after</th></tr></thead><tbody>` +
-    d.upcoming.map(f => {
-      const cls = [f.assumed ? "assumed" : "", !f.assumed && !todayMarked && d.upcoming.some(x => x.assumed) ? "today" : ""].filter(Boolean).join(" ");
-      if (!f.assumed) todayMarked = true;
-      const src = f.source === "statement" ? " (statement)" : f.source === "estimated" ? " (estimated)" : "";
-      const acct = f.account ? esc(f.account) + (f.to_account ? " → " + esc(f.to_account) : "")
-        : f.to_account ? `→ ${esc(f.to_account)} <span class="muted">(${esc(f.note)})</span>`
-        : `<span class="muted">${esc(f.note)}</span>`;
-      const after = f.account ? f.balance : f.to_balance;
-      const bal = after == null ? "–" : `<span class="${after < 0 ? "amt-neg" : ""}">${fmt(after)}</span>`;
-      return `<tr class="${cls}"${f.assumed ? ` title="Due after the last imported transaction: counted as paid"` : ""}>
-        <td>${esc(dateLabel(f.date))}</td><td>${esc(f.item)}${f.item_note ? `<div class="note" style="margin:0">${esc(f.item_note)}</div>` : ""}</td><td>${esc(KIND_LABEL[f.kind] || f.kind)}${esc(src)}</td>
-        <td>${acct}</td><td class="num ${f.sign > 0 ? "amt-income" : ""}">${f.sign > 0 || !f.account && f.to_account ? "+" : "−"}${fmt(f.amount)}</td><td class="num">${bal}</td></tr>`;
-    }).join("") + "</tbody></table>" : `<p class="empty" style="padding:12px">Nothing scheduled in the next ${d.days} days.</p>`;
-  const off = Object.entries(d.off_balance);
-  $("#cf-off").textContent = off.length ? "Not in any balance: " + off.map(([k, v]) => `${fmt(v)} ${k}`).join("; ") + "." : "";
-
-  $("#cf-accounts").innerHTML = d.accounts.length ? `<table><thead><tr><th>Account</th><th>Balance as of</th><th class="num">Start</th><th class="num">In</th><th class="num">Out</th><th class="num">End</th><th class="num">Lowest</th></tr></thead><tbody>` +
-    d.accounts.map(a => `<tr><td>${esc(a.name)}</td><td class="muted">${esc(dateLabel(a.as_of))}</td>
-      <td class="num">${fmt(a.start)}</td><td class="num">${fmt(a.in)}</td><td class="num">${fmt(a.out)}</td>
-      <td class="num ${a.end < 0 ? "amt-neg" : ""}">${fmt(a.end)}</td>
-      <td class="num ${a.lowest < 0 ? "amt-neg" : ""}" title="On ${esc(dateLabel(a.lowest_date))}">${fmt(a.lowest)} <span class="muted">on ${esc(dateLabel(a.lowest_date))}</span></td></tr>`).join("") +
-    "</tbody></table>" : `<p class="empty">No scheduled item moves a tracked account.</p>`;
-
-  const c = d.check;
-  const span = c.months.length ? `${monthLabel(c.months[0])} – ${monthLabel(c.months[c.months.length - 1])}` : "";
-  $("#cf-look-title").innerHTML = "Needs a look" + (span ? ` <span class="muted" style="font-weight:400">· ${esc(span)}</span>` : "");
-  $("#cf-look").innerHTML = c.needs_look.length ? `<ul class="plain">` + c.needs_look.map(p =>
-    `<li>${statusTag(p)} <strong>${esc(p.item)}</strong>: due ${esc(dateLabel(p.due))}` +
-    (p.expected != null ? `, expected ${p.minimum ? "minimum " : ""}${fmt(p.expected)}` : "") +
-    (p.paid_date ? `, paid ${fmt(p.paid)} on ${esc(dateLabel(p.paid_date))}` : ", no payment found") + `</li>`).join("") + "</ul>"
-    : `<p class="empty">Everything recent was paid on time and in full.</p>`;
-  $("#cf-history").innerHTML = `<table><thead><tr><th>Item</th>${c.months.map(m => `<th>${esc(monthShort(m))}</th>`).join("")}</tr></thead><tbody>` +
-    c.items.map(r => `<tr><td>${esc(r.name)}</td>${c.months.map(m => `<td>${r.cells[m] ? statusTag(r.cells[m]) : ""}</td>`).join("")}</tr>`).join("") +
-    "</tbody></table>";
-  $("#cf-unmatched").textContent = c.unmatched.length ? "Not checked (no match pattern): " + c.unmatched.join(", ") + "." : "";
-}
-$("#cf-days").addEventListener("change", loadCashflow);
+$("#up-days").addEventListener("change", loadUpcoming);
 
 // ---- tabs & boot ---------------------------------------------------------------------
 function selectTab(name) {
@@ -755,7 +693,7 @@ function selectTab(name) {
   document.querySelectorAll("main > section").forEach(s => s.hidden = s.id !== "tab-" + name);
   if (name === "overview") renderOverview();
   if (name === "property") loadProperties();
-  if (name === "cashflow") loadCashflow();
+  if (name === "upcoming") loadUpcoming();
 }
 document.querySelectorAll("nav button").forEach(b => b.addEventListener("click", () => {
   selectTab(b.dataset.tab);

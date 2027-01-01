@@ -34,7 +34,11 @@ Usage:
     python scripts/recurring.py add "Car loan" --kind loan --account "BCA Checking" \\
         --day 25 --amount 3jt --remaining 8 --debt "Car loan"
     python scripts/recurring.py set "Phone" --amount 275rb
-    python scripts/recurring.py set "Streaming" --inactive
+    python scripts/recurring.py stop "Salary"                 # no more payments from today
+    python scripts/recurring.py stop "Gym" --from 2026-03-01  # ... from a date
+    python scripts/recurring.py resume "Salary"               # it's back
+    python scripts/recurring.py skip "Phone"                  # leave out the next one only
+    python scripts/recurring.py skip "Phone" --on 2026-03-15  # ... or a later one (--undo)
     python scripts/recurring.py add "Fund mortgage account" --kind transfer \\
         --account "Bank B" --to "Mortgage Saver" --day 16 --amount 7jt
     python scripts/recurring.py list
@@ -101,6 +105,15 @@ def _query(conn, sql: str, args=()) -> list[sqlite3.Row]:
     return cur.execute(sql, args).fetchall()
 
 
+def _items(conn, sql: str, args=()) -> list[dict]:
+    """Recurring items as dicts, each with its skipped due dates ("skips")."""
+    skips: dict[int, set[str]] = defaultdict(set)
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE name='recurring_skips'").fetchone():
+        for item_id, d in conn.execute("SELECT item_id, due_date FROM recurring_skips"):
+            skips[item_id].add(d)
+    return [{**dict(r), "skips": skips.get(r["id"], set())} for r in _query(conn, sql, args)]
+
+
 def _iso(d: str | None) -> date | None:
     return date.fromisoformat(d) if d else None
 
@@ -119,11 +132,29 @@ def _g(item, key: str):
     return item[key] if key in item.keys() else None
 
 
+def last_date(item) -> date | None:
+    """Last day `item` can be due: its end date, or the day before it was stopped."""
+    stopped = _iso(_g(item, "stopped_from"))
+    days = [d for d in (_iso(_g(item, "end_date")),
+                        stopped - timedelta(days=1) if stopped else None) if d]
+    return min(days) if days else None
+
+
+def is_skipped(item, due: date) -> bool:
+    """Was this payment skipped? An item due once a month (or less) is matched by
+    month, so the skip still holds when a card statement moves the due day."""
+    skips = _g(item, "skips") or ()
+    if (_g(item, "frequency") or "monthly") == "semimonthly":
+        return due.isoformat() in skips
+    return due.isoformat()[:7] in {d[:7] for d in skips}
+
+
 def occurrences(item, start: date, end: date) -> list[date]:
     """Due dates of `item` between start and end, inclusive. A due day past the
-    end of a month falls on its last day (31 -> 28 Feb)."""
+    end of a month falls on its last day (31 -> 28 Feb). Skipped payments and
+    those after the item ends or is stopped are left out."""
     freq = _g(item, "frequency") or "monthly"
-    first, last = _iso(_g(item, "start_date")), _iso(_g(item, "end_date"))
+    first, last = _iso(_g(item, "start_date")), last_date(item)
     lo = max(start, first) if first else start
     hi = min(end, last) if last else end
     if lo > hi:
@@ -139,13 +170,14 @@ def occurrences(item, start: date, end: date) -> list[date]:
     y, m = lo.year, lo.month
     while date(y, m, 1) <= hi:
         if anchor is None or (y * 12 + m - 1 - anchor) % step == 0:
-            out.extend(d for d in (_clamp(y, m, day) for day in days) if lo <= d <= hi)
+            out.extend(d for d in (_clamp(y, m, day) for day in days)
+                       if lo <= d <= hi and not is_skipped(item, d))
         y, m = _add_months(y, m, 1)
     return out
 
 
 def next_due(item, today: date) -> date | None:
-    hits = occurrences(item, today, today + timedelta(days=400))
+    hits = occurrences(item, today, today + timedelta(days=800))
     return hits[0] if hits else None
 
 
@@ -153,7 +185,7 @@ def end_after(item, today: date, remaining: int) -> date:
     """Date of the last of `remaining` payments, counting from the next one due."""
     if remaining < 1:
         raise SetupError("--remaining must be at least 1.")
-    hits = occurrences({**dict(item), "end_date": None}, today,
+    hits = occurrences({**dict(item), "end_date": None, "stopped_from": None}, today,
                        today + timedelta(days=31 * 12 * remaining + 31))
     if len(hits) < remaining:
         raise SetupError("Could not work out the end date from --remaining.")
@@ -459,8 +491,8 @@ def detect_cmd(conn, a) -> None:
 # CRUD
 # --------------------------------------------------------------------------
 
-def _row(conn, name: str) -> sqlite3.Row:
-    found = _query(conn, "SELECT * FROM recurring_items WHERE name = ? COLLATE NOCASE",
+def _row(conn, name: str) -> dict:
+    found = _items(conn, "SELECT * FROM recurring_items WHERE name = ? COLLATE NOCASE",
                    (name,))
     row = found[0] if found else None
     if row is None:
@@ -579,6 +611,85 @@ def set_cmd(conn, a, today: date | None = None) -> None:
         for k, v in vals.items()) + ".")
 
 
+def _need_stop_tables(conn) -> None:
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(recurring_items)")}
+    if "stopped_from" not in cols or not conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE name='recurring_skips'").fetchone():
+        raise SetupError("This DB can't store stops and skips yet: run scripts/migrate.py first.")
+
+
+def stop_cmd(conn, a, today: date | None = None) -> None:
+    """No payments from a date on. The item, its past and its own end date stay."""
+    _need_stop_tables(conn)
+    today = today or date.today()
+    row = _row(conn, a.name)
+    day = parse_day(a.from_) if a.from_ else today.isoformat()
+    conn.execute("UPDATE recurring_items SET stopped_from=? WHERE id=?", (day, row["id"]))
+    print(f"Stopped {row['name']!r}: no payments from {day}. "
+          f"Undo with: recurring.py resume {shlex.quote(row['name'])}")
+
+
+def resume_cmd(conn, a, today: date | None = None) -> None:
+    """Undo stop (or --inactive). Payments due while it was stopped become skips,
+    so `check` doesn't call them missed."""
+    _need_stop_tables(conn)
+    today = today or date.today()
+    row = _row(conn, a.name)
+    if not row["stopped_from"] and row["active"]:
+        raise SetupError(f"{row['name']!r} isn't stopped.")
+    day = _iso(parse_day(a.from_)) if a.from_ else today
+    back = {**row, "stopped_from": None}
+    gap = []
+    if row["stopped_from"]:
+        gap = occurrences(back, _iso(row["stopped_from"]), day - timedelta(days=1))
+    conn.executemany("INSERT OR IGNORE INTO recurring_skips (item_id, due_date) VALUES (?,?)",
+                     [(row["id"], d.isoformat()) for d in gap])
+    conn.execute("UPDATE recurring_items SET stopped_from=NULL, active=1 WHERE id=?",
+                 (row["id"],))
+    back["skips"] = row["skips"] | {d.isoformat() for d in gap}
+    due = due_for(conn, back, today).date
+    print(f"Resumed {row['name']!r}: " + (
+        f"next due {due}." if due else
+        f"but its last payment was {row['end_date']}. Set a later one with "
+        f"recurring.py set {shlex.quote(row['name'])} --end DATE."))
+
+
+def skip_cmd(conn, a, today: date | None = None) -> None:
+    """Leave out one payment: the next one due, or the one on --on DATE."""
+    _need_stop_tables(conn)
+    today = today or date.today()
+    row = _row(conn, a.name)
+    on = _iso(parse_day(a.on)) if a.on else None
+    if a.undo:
+        gone = [d for d in sorted(row["skips"])
+                if (is_skipped({**row, "skips": {d}}, on) if on else d >= today.isoformat())]
+        if not gone:
+            raise SetupError(f"{row['name']!r} has no skipped payment "
+                             + (f"on {on}." if on else "ahead."))
+        conn.executemany("DELETE FROM recurring_skips WHERE item_id=? AND due_date=?",
+                         [(row["id"], d) for d in gone])
+        print(f"{row['name']!r} is due again on {', '.join(gone)}.")
+        return
+    if not row["active"]:
+        raise SetupError(f"{row['name']!r} is inactive.")
+    if on is None:
+        due = due_for(conn, row, today).date
+        if due is None:
+            raise SetupError(f"{row['name']!r} has no payment ahead to skip.")
+    else:
+        hits = [d for d, _, _ in _item_flows(conn, row, min(on, today),
+                                             max(on, today) + timedelta(days=31)) if d == on]
+        if not hits:
+            raise SetupError(f"{row['name']!r} isn't due on {on} (next due: "
+                             f"{due_for(conn, row, today).date or '-'}).")
+        due = on
+    conn.execute("INSERT OR IGNORE INTO recurring_skips (item_id, due_date) VALUES (?,?)",
+                 (row["id"], due.isoformat()))
+    after = due_for(conn, {**row, "skips": row["skips"] | {due.isoformat()}}, today).date
+    print(f"Skipped {row['name']!r} on {due}; next due {after or '-'}. "
+          f"Undo with: recurring.py skip {shlex.quote(row['name'])} --on {due} --undo")
+
+
 def remove_cmd(conn, a) -> None:
     row = _row(conn, a.name)
     conn.execute("DELETE FROM recurring_items WHERE id=?", (row["id"],))
@@ -639,8 +750,10 @@ def due_for(conn, item, today: date) -> Due:
     if bill is None:
         return Due(next_due(item, today), amount)
     due = date.fromisoformat(bill["due_date"])
+    last = last_date(item)
+    wanted = due >= today and not is_skipped(item, due) and not (last and due > last)
     use_minimum = _g(item, "amount_mode") == "statement" or amount is None
-    if due >= today:
+    if wanted:
         return Due(due, bill["minimum_payment"] if use_minimum else amount, "statement", bill)
     projected = next_due({**dict(item), "due_day": due.day,
                           "start_date": (due + timedelta(days=1)).isoformat()}, today)
@@ -654,6 +767,8 @@ def _card_notes(conn, rows, today: date) -> list[str]:
         if r["kind"] != "card_bill" or not r["active"]:
             continue
         due = due_for(conn, r, today)
+        if due.date is None:
+            continue              # stopped or ended
         b = due.bill
         if b is None:
             notes.append(f"{r['name']}: no imported statement with a due date "
@@ -684,14 +799,20 @@ def _card_notes(conn, rows, today: date) -> list[str]:
 
 def list_cmd(conn, a, today: date | None = None) -> None:
     today = today or date.today()
-    rows = _query(
+    rows = _items(
         conn,
         "SELECT r.*, a.name AS account, a.type AS account_type FROM recurring_items r "
         "LEFT JOIN accounts a ON a.id = r.account_id "
         + ("" if a.all else "WHERE r.active = 1 ")
         + "ORDER BY r.kind = 'income' DESC, r.due_day, r.name")
+    hidden = [] if a.all else [
+        r["name"] for r in rows if r.get("stopped_from") and r["stopped_from"] <= today.isoformat()]
+    rows = [r for r in rows if r["name"] not in hidden]
+    if hidden:
+        print(f"Stopped ('resume' brings one back): {', '.join(hidden)}\n")
     if not rows:
-        print("No recurring items yet. Run 'recurring.py detect' for suggestions.")
+        if not hidden:
+            print("No recurring items yet. Run 'recurring.py detect' for suggestions.")
         return
     table = []
     totals = defaultdict(float)
@@ -704,7 +825,9 @@ def list_cmd(conn, a, today: date | None = None) -> None:
                 else ("ended" if ended else "-"))
         table.append((r["name"], r["kind"], r["account"] or "-", r["frequency"], day,
                       _fmt(due.amount), r["amount_mode"], when,
-                      r["end_date"] or "-", "" if r["active"] else "inactive"))
+                      r["end_date"] or "-",
+                      "inactive" if not r["active"] else
+                      f"stops {r['stopped_from']}" if r.get("stopped_from") else ""))
         if r["active"] and due.date and due.amount:
             monthly = due.amount * _PER_MONTH[r["frequency"]]
             if r["kind"] == "income":
@@ -759,7 +882,9 @@ def _due_dates(conn, item, start: date, end: date) -> list[tuple[date, int | Non
                 "AND due_date BETWEEN ? AND ? ORDER BY due_date",
                 (card, start.isoformat(), end.isoformat())).fetchall()
             if rows:
-                return [(date.fromisoformat(d), m, True) for d, m in rows]
+                last = last_date(item)
+                return [(date.fromisoformat(d), m, True) for d, m in rows
+                        if not last or date.fromisoformat(d) <= last]
     return [(d, item["amount"], False) for d in occurrences(item, start, end)]
 
 
@@ -830,7 +955,8 @@ def payment_status(conn, item, start: date, end: date) -> list[Payment]:
     every matching row in the due date's window counts, so a loan posted as
     principal + interest rows is one payment. When the item's own account has
     nothing in a window, a match on another account is used (and named)."""
-    dues = _due_dates(conn, item, start, end)
+    # Skipped dues still get a window (so a neighbour's doesn't widen), but no result.
+    dues = _due_dates(conn, {**dict(item), "skips": ()}, start, end)
     if not dues:
         return []
     windows = _windows([d for d, _, _ in dues])
@@ -845,6 +971,8 @@ def payment_status(conn, item, start: date, end: date) -> list[Payment]:
     tol = AMOUNT_TOLERANCE.get(item["amount_mode"], 0.35)
     out = []
     for (due, expected, is_min), (lo, hi) in zip(dues, windows):
+        if is_skipped(item, due):
+            continue
         mine = sorted((d, a) for d, a, _ in own if lo <= d <= hi)
         paid_from = None
         if not mine:
@@ -894,7 +1022,7 @@ def check_grid(conn, today: date, months: int, item: str | None = None) -> dict:
     several dues keeps the worst one; needs_look lists every payment that is
     not ok or pending."""
     start = _month_back(today, months)
-    items = _query(
+    items = _items(
         conn,
         "SELECT * FROM recurring_items WHERE active = 1"
         + (" AND name = ? COLLATE NOCASE" if item else "")
@@ -1000,6 +1128,45 @@ def _item_flows(conn, item, start: date, end: date) -> list[tuple[date, int | No
     return out
 
 
+def payment_list(conn, today: date, days: int) -> dict:
+    """The plain list of what is scheduled from today to today + days, without
+    balances: {"rows": [...], "stopped": [...], "skipped": [...]}.
+
+    flow: 'in', 'out', 'move' (between your own accounts) or 'card' (charged to
+    a card, so it is paid again inside that card's bill). Only in and out count
+    as money coming in or going out."""
+    end = today + timedelta(days=days)
+    accounts = {r[0]: (r[1], r[2]) for r in conn.execute("SELECT id, name, type FROM accounts")}
+    out: dict[str, list] = {"rows": [], "stopped": [], "skipped": []}
+    for it in _items(conn, "SELECT * FROM recurring_items ORDER BY name"):
+        stopped = it.get("stopped_from")
+        if stopped or not it["active"]:
+            out["stopped"].append({"item": it["name"], "from": stopped})
+        if not it["active"]:
+            continue
+        acct, acct_type = accounts.get(it["account_id"], (None, None))
+        to = accounts.get(it["to_account_id"], (None, None))[0]
+        if it["kind"] == "income":
+            flow = "in"
+        elif it["kind"] == "transfer" and to:
+            flow = "move"
+        elif acct_type == "credit" and it["kind"] != "card_bill":
+            flow = "card"
+        else:
+            flow = "out"
+        for d, amount, src in _item_flows(conn, it, today, end):
+            out["rows"].append({"date": d.isoformat(), "item": it["name"], "kind": it["kind"],
+                                "flow": flow, "amount": amount, "source": src,
+                                "account": acct, "to_account": to})
+        last = last_date(it)
+        out["skipped"] += [{"item": it["name"], "date": d} for d in sorted(it["skips"])
+                           if today.isoformat() <= d <= end.isoformat()
+                           and not (last and d > last.isoformat())]
+    out["rows"].sort(key=lambda r: (r["date"], r["flow"] != "in", r["item"]))
+    out["skipped"].sort(key=lambda r: (r["date"], r["item"]))
+    return out
+
+
 def forecast(conn, today: date, days: int) -> tuple[list[Flow], dict, dict]:
     """Every scheduled payment from each account's last imported day to today +
     days, the balances it starts from, and each account's as-of date.
@@ -1016,7 +1183,7 @@ def forecast(conn, today: date, days: int) -> tuple[list[Flow], dict, dict]:
         "SELECT account_id, MAX(date) FROM transactions WHERE account_id IS NOT NULL "
         "GROUP BY account_id")}
     end = today + timedelta(days=days)
-    items = _query(conn, "SELECT * FROM recurring_items WHERE active = 1")
+    items = _items(conn, "SELECT * FROM recurring_items WHERE active = 1")
     names = dict(conn.execute("SELECT id, name FROM accounts"))
 
     def is_tracked(a) -> bool:
@@ -1230,6 +1397,25 @@ def build_parser() -> argparse.ArgumentParser:
             g = c.add_mutually_exclusive_group()
             g.add_argument("--active", dest="active", action="store_true", default=None)
             g.add_argument("--inactive", dest="active", action="store_false")
+
+    c = sub.add_parser("stop", help="No more payments of this item, from today or a date")
+    c.set_defaults(fn=stop_cmd)
+    c.add_argument("name")
+    c.add_argument("--from", dest="from_", metavar="DATE",
+                   help="First day without payments (default: today)")
+
+    c = sub.add_parser("resume", help="Bring a stopped item back")
+    c.set_defaults(fn=resume_cmd)
+    c.add_argument("name")
+    c.add_argument("--from", dest="from_", metavar="DATE",
+                   help="First day with payments again (default: today)")
+
+    c = sub.add_parser("skip", help="Leave out one payment, keep the rest")
+    c.set_defaults(fn=skip_cmd)
+    c.add_argument("name")
+    c.add_argument("--on", metavar="DATE", help="Its due date (default: the next one)")
+    c.add_argument("--undo", action="store_true",
+                   help="Put a skipped payment back (without --on: all upcoming ones)")
 
     c = sub.add_parser("remove", help="Delete a recurring item")
     c.set_defaults(fn=remove_cmd)
